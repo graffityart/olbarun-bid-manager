@@ -1,3 +1,4 @@
+import {keywordAvailability} from '../lib/keyword-availability.ts';
 import {tradingWindow,TRADING_SCHEDULE,openingOrder,openingDecision,dailyRunState} from '../lib/trading-hours.ts';
 import { searchAccessDenied, SearchAccessDenied } from '../lib/search-access.ts';
 import { reflectionRemaining } from '../lib/reflection-wait.ts';
@@ -16,7 +17,7 @@ import {resumeSignature} from '../lib/resume-job.ts';
 import {serialWork,searchDelay} from '../lib/shared-work.ts';
 import {groupKey,assertGroupSelection} from '../lib/group-scope.ts';
 import {makeAutoJob} from '../lib/auto-job.ts';
-import {cappedActualBid,assertCostBid} from '../lib/auto-bid.ts';
+import {assertCostBid} from '../lib/auto-bid.ts';
 if(!process.env.DATABASE_URL || !process.env.APP_PASSWORD || process.env.APP_PASSWORD.length<16) throw Error('DATABASE_URL and original APP_PASSWORD are required');
 const pool=new pg.Pool({connectionString:process.env.DATABASE_URL,max:1,connectionTimeoutMillis:10000});
 const db=await pool.connect(); // Advisory lock belongs to this exact persistent session.
@@ -70,10 +71,10 @@ async function execute(job,key){
    const state=await load('main');makeAutoJob(state,job.ids,job.device,job.waitSeconds,job.jobId);assertGroupSelection(state.rows,job.ids,job.group);
    const rows=job.ids.map(id=>state.rows.find(r=>r.id===id));
    const byId=new Map(rows.map(r=>[r.id,r]));
-   let completed=resume?.nextObserve??0;if(!resume)cycle++;
+   let unavailableCount=0;let completed=resume?.nextObserve??0;if(!resume)cycle++;
    const singlePass=cycle<=2;let order;
    if(singlePass&&!resume){const priorRanks=await db.query("SELECT data FROM bid_states WHERE id LIKE $1",[`rank:${job.device}:%`]);order=openingOrder(rows,priorRanks.rows.map(r=>JSON.parse(r.data)));}
-   await update({runDate,scheduleWaiting:false,nextStartAt:null,cycle,completed,total:rows.length,message:singlePass?`당일 ${cycle}회차 · 목표 밖 우선 증액`:resume?'중지 지점에서 이어서 처리':'미달 우선 조회 · 조회 직후 입찰',nextCycleAt:null});
+   await update({unavailableCount:0,lastUnavailable:null,runDate,scheduleWaiting:false,nextStartAt:null,cycle,completed,total:rows.length,message:singlePass?`당일 ${cycle}회차 · 목표 밖 우선 증액`:resume?'중지 지점에서 이어서 처리':'미달 우선 조회 · 조회 직후 입찰',nextCycleAt:null});
    const ports={
     singlePass,order,queue:priorityQueue,resume:resume??undefined,checkpoint:async checkpoint=>{await db.query("UPDATE bid_states SET data=(data::jsonb || $1::jsonb)::text WHERE id=$3 AND data::jsonb->>'jobId'=$2 AND data::jsonb->>'state' IN ('running','stop_requested')",[JSON.stringify({checkpoint,resumeSignature:resumeSignature(state.rows,job)}),job.jobId,key]);},
     deferReflectionWait:true,now:()=>Date.now(),stopped,wait:async seconds=>{await heartbeat();await sleep(seconds*1000)},
@@ -124,7 +125,7 @@ async function execute(job,key){
      try{observation=JSON.parse(output);if(observation.keyword!==r.keyword||observation.device!==job.device||observation.expectedHost!==host)throw Error('identity');}
      catch{observation={status:'unknown',rank:null,observedAt:new Date().toISOString(),observedCount:0};}
      const oldRank=await load(`rank:${job.device}:${r.id}`);
-     await save(`rank:${job.device}:${r.id}`,{id:r.id,keyword:r.keyword,device:job.device,host,...observation,ads:undefined,optimization:oldRank?.optimization});
+     await save(`rank:${job.device}:${r.id}`,{id:r.id,keyword:r.keyword,device:job.device,host,...observation,ads:undefined,optimization:oldRank?.optimization,availability:oldRank?.availability});
      completed++;await update({completed:Math.min(completed,rows.length),message:'순위 조회 · '+r.keyword});
 
      return {rank:observation.status==='visible'?observation.rank:null,source:observation.source,device:job.device,observedAt:Date.parse(observation.observedAt)};
@@ -134,16 +135,27 @@ async function execute(job,key){
      const r=latest.rows.find(r=>r.id===id),original=byId.get(id);activeKeyword=r?.keyword??id;stage='감액 설정 검증';
      if(!r||r.target!==original.target||r.max!==original.max||r.min!==original.min||groupKey(r)!==groupKey(original)||r.keyword!==original.keyword)throw Error('Settings changed');
      const key=`cost:${job.device}:${id}`,previous=await load(key),observation=await load(`rank:${job.device}:${id}`);
+     let availabilityChecked=false;
      const display=async(policy,reason)=>{
       await save(key,policy);
-      await save(`rank:${job.device}:${id}`,{...observation,optimization:{status:reason,goodBid:policy.goodBid??null,pending:policy.pending??null,cooldownUntil:policy.cooldownUntil,changedAt:policy.changedAt}});
+      await save(`rank:${job.device}:${id}`,{...observation,availability:availabilityChecked?null:observation?.availability,optimization:{status:reason,goodBid:policy.goodBid??null,pending:policy.pending??null,cooldownUntil:policy.cooldownUntil,changedAt:policy.changedAt}});
       await update({message:r.keyword+' · '+reason});
      };
      if(!fresh.rank){if(previous)await display({...previous,stable:0},'순위 미확인 · 금액 유지');return {changed:false,status:'unknown',bid:r.bid};}
      stage='네이버 현재 금액 조회';
      const kw=await request(c,'GET',`/ncc/keywords/${encodeURIComponent(id)}`);
      const group=await request(c,'GET',`/ncc/adgroups/${encodeURIComponent(kw.nccAdgroupId)}`);
-     cappedActualBid(r,kw,group);const actual=kw.useGroupBidAmt?group.bidAmt:kw.bidAmt;
+     const availability=keywordAvailability(r,kw,group,Date.now());const actual=kw.useGroupBidAmt?group.bidAmt:kw.bidAmt;
+     if(!availability.eligible){
+      // Do not change appliedBid/pending: an unconfirmed previous bid must
+      // remain blocked even when this keyword later becomes eligible.
+      if(previous)await save(key,{...previous,stable:0});
+      await save(`rank:${job.device}:${id}`,{...observation,availability,optimization:{...observation?.optimization,status:'입찰 보류 · '+availability.reason}});
+      await update({unavailableCount:++unavailableCount,lastUnavailable:{keyword:r.keyword,...availability},message:r.keyword+' · 입찰 보류 · '+availability.reason+' · 다음 키워드 계속'});
+      return {changed:false,status:'ineligible',bid:actual};
+     }
+     availabilityChecked=true;
+     if(observation?.availability)await save(`rank:${job.device}:${id}`,{...observation,availability:null});
      if(r.bid!==actual){
       await db.query("UPDATE bid_states SET data=jsonb_set(data::jsonb,ARRAY['rows',x.idx::text,'bid'],$1::jsonb)::text FROM (SELECT (ordinality-1) idx FROM bid_states,jsonb_array_elements(data::jsonb->'rows') WITH ORDINALITY e WHERE id='main' AND e.value->>'id'=$2) x WHERE bid_states.id='main'",[JSON.stringify(actual),id]);
       // Never make a second change using a rank captured at an uncertain bid.
@@ -179,7 +191,7 @@ async function execute(job,key){
      return {changed:true,bid:decision.next,status:decision.action==='reduce'?'reduced':decision.action==='restore'?'restored':'increased'};
     },
     apply:async()=>{throw Error('Legacy bid path is disabled');},
-    event:async e=>{if(['increased','reduced','restored'].includes(e.status)&&e.id)await save(`bid-change:${e.id}`,{changedAt:Date.now()});if(e.status==='monitoring'){await update({lastEvent:e});return;}await update({message:e.status==='waiting'?`입찰 반영 ${job.waitSeconds}초 대기`:e.status==='unknown'?'순위 미확인 · 금액 유지':e.status==='reached'?'목표 이내 · 금액 유지':e.status==='capped'?'최대 입찰가 · 금액 유지':e.status==='increased'?'단계별 증액 적용':e.status==='reduced'?'감액 적용 · 순위 재확인':e.status==='restored'?'이전 금액 복구':e.status==='monitoring'?'목표 순위·절감 상태 감시 중':'중지 확인',lastEvent:e});},
+    event:async e=>{if(['increased','reduced','restored'].includes(e.status)&&e.id)await save(`bid-change:${e.id}`,{changedAt:Date.now()});if(['monitoring','ineligible'].includes(e.status)){await update({lastEvent:e});return;}await update({message:e.status==='waiting'?`입찰 반영 ${job.waitSeconds}초 대기`:e.status==='unknown'?'순위 미확인 · 금액 유지':e.status==='reached'?'목표 이내 · 금액 유지':e.status==='capped'?'최대 입찰가 · 금액 유지':e.status==='increased'?'단계별 증액 적용':e.status==='reduced'?'감액 적용 · 순위 재확인':e.status==='restored'?'이전 금액 복구':e.status==='monitoring'?'목표 순위·절감 상태 감시 중':'중지 확인',lastEvent:e});},
    };
    const manage=ports.manage;
    if(manage)ports.manage=async(row,fresh)=>{

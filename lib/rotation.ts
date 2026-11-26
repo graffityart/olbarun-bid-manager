@@ -1,6 +1,6 @@
 export type RotationRow = { id: string; bid: number; target: number; max: number };
 export type RankResult = { rank: number | null; observedAt: number; device: 'PC' | 'MOBILE' };
-export type RotationEvent = { id?: string; status: 'reached' | 'capped' | 'unknown' | 'increased' | 'stopped' | 'waiting' | 'reduced' | 'restored' | 'monitoring'; bid?: number };
+export type RotationEvent = { id?: string; status: 'reached' | 'capped' | 'unknown' | 'increased' | 'stopped' | 'waiting' | 'reduced' | 'restored' | 'monitoring' | 'ineligible'; bid?: number };
 export type RotationCheckpoint={version:1;ids:string[];device:'PC'|'MOBILE';phase:'observe'|'manage'|'complete';nextObserve:number;nextManage:number;changes:number;observations:Record<string,RankResult>;pendingManageId?:string;pendingStartedAt?:number};
 export type RotationPorts = {
   resume?:RotationCheckpoint;

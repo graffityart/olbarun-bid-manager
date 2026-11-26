@@ -45,7 +45,7 @@ export async function runPriorityRotation(rows:RotationRow[],device:'PC'|'MOBILE
   if(result.changed)cp.changes++;
   const source=(observation as RankResult&{source?:string}).source;
   const outside=source==='MORE'||observation.rank!>row.target;
-  const urgent=result.status==='reduced'||result.status==='restored'||result.status==='increased'||(valid&&outside&&result.status!=='capped'&&result.bid<row.max);
+  const urgent=result.status==='reduced'||result.status==='restored'||result.status==='increased'||(valid&&outside&&result.status!=='capped'&&result.status!=='ineligible'&&result.bid<row.max);
   const unknown=!valid||result.status==='unknown';
   entry.priority=urgent?0:unknown?1:2;
   entry.dueAt=ports.now()+(urgent?waitSeconds:unknown?Math.max(waitSeconds,300):Math.max(waitSeconds,600))*1000;
