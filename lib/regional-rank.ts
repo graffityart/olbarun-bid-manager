@@ -22,7 +22,7 @@ export function regionalRankVerified(observation: RankObservation | null | undef
   return true;
 }
 
-export function unverifiedRegionalObservation(observation: RankObservation) {
+export function unverifiedRegionalObservation(observation: RankObservation,collectorEnvironment='VPS') {
   return {
     ...observation,
     region: {
@@ -31,7 +31,7 @@ export function unverifiedRegionalObservation(observation: RankObservation) {
       verificationMethod: 'none',
       providerId: null,
       evidenceId: null,
-      reason: 'VPS search results do not establish Busan geographic targeting',
+      reason: collectorEnvironment==='WINDOWS_NOTEBOOK'?'Notebook search results do not independently establish Busan geographic targeting':'VPS search results do not establish Busan geographic targeting',
     },
   };
 }

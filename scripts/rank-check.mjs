@@ -1,13 +1,17 @@
 import { chromium, devices } from 'playwright';
 import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readFile, mkdir } from 'node:fs/promises';
+import { dirname } from 'node:path';
+import { rankCapturePath } from '../lib/rank-capture.mjs';
 import { unverifiedRegionalObservation } from '../lib/regional-rank.ts';
 import { normalizeAdHost } from '../lib/ad-sites.ts';
 import { mobileMoreBatch,validRankList, matchRank, safeMoreUrl } from '../lib/rank-observation.ts';
 
 const [keyword, rawHost, device = 'PC'] = process.argv.slice(2);
+const collectorEnvironment=process.argv.includes('--notebook')?'WINDOWS_NOTEBOOK':'VPS';
 const capture=process.argv.includes('--capture'),capturePaths=[],captureEvidence=[];
 async function saveEvidence(page,path,stage){
+  await mkdir(dirname(path),{recursive:true});
   await page.screenshot({path,fullPage:true});
   const bytes=await readFile(path);
   capturePaths.push(path);
@@ -46,7 +50,7 @@ try {
     error.cause = waitError;
     throw error;
   }
-  if(capture){const path='/tmp/olbarun-rank-'+device.toLowerCase()+'-main.png';await saveEvidence(page,path,'MAIN');}
+  if(capture){const path=rankCapturePath(device,'main',process.env.OLBARUN_CAPTURE_DIR);await saveEvidence(page,path,'MAIN');}
   const ads = await page.locator(selector).evaluateAll((links, isMobile) => links
     .filter(link => link.getClientRects().length > 0)
     .map(link => {
@@ -94,7 +98,7 @@ try {
         if ((!appended && moreResponse?.status() !== 200) || !safeMoreUrl(page.url(),keyword,device,appended?1:pageIndex)) throw Error('More page identity changed');
         const moreSelector = device === 'PC' ? '.ad_section.section > ol.lst_type > li.lst' : 'a.txt_link[onclick*="sct.title"]';
         await page.locator(moreSelector).first().waitFor({state:'visible',timeout:Math.min(5000,Math.max(1,deadline-Date.now()))});
-        if(capture){const path='/tmp/olbarun-rank-'+device.toLowerCase()+'-more-'+pageIndex+'.png';await saveEvidence(page,path,'MORE');}
+        if(capture){const path=rankCapturePath(device,`more-${pageIndex}`,process.env.OLBARUN_CAPTURE_DIR);await saveEvidence(page,path,'MORE');}
         let batch = await page.locator(moreSelector).evaluateAll((items, mobile) => items.filter(el=>el.getClientRects().length).map(el=>{
           const link = mobile ? el : el.querySelector('a.favicon_wrap');
           const title = mobile ? el : el.querySelector('a.tit_wrap');
@@ -158,17 +162,17 @@ try {
       }
     } catch(error) { if(error.message==='Search HTTP 403')throw error; moreError=error.message; moreStatus='unknown'; result={status:'unknown',rank:null,adId:null}; source=null; }
   }
-  console.log(JSON.stringify(unverifiedRegionalObservation({keyword,expectedHost,device,observedAt:new Date().toISOString(),...result,
+  console.log(JSON.stringify(unverifiedRegionalObservation({keyword,expectedHost,device,collectorEnvironment,observedAt:new Date().toISOString(),...result,
     capturePaths,captureEvidence,source,mainRank,moreRank,mainObservedCount:ads.length,moreObservedCount,morePages,moreStatus,moreError,
     observedCount:source==='MORE'||morePages>0?moreObservedCount:ads.length,ads:observedAds,
     mainAds:ads.map(({rank,adId,displayUrl,title})=>({rank,adId,displayUrl,title})),
     moreAds,
-    note:'Read-only observation from this VPS. Busan region is NOT verified. More ranks are separate from main search ranks. No ad clicks or bid changes.'}),null,2));
+    note:'Read-only observation. Collector location is not independently verified. More ranks are separate from main search ranks. No ad clicks or bid changes.'},collectorEnvironment),null,2));
 } catch (error) {
   let failureCaptureError = null;
   if(capture && diagnosticPage && !diagnosticPage.isClosed()) {
     try {
-      const path='/tmp/olbarun-rank-'+device.toLowerCase()+'-failure.png';
+      const path=rankCapturePath(device,'failure',process.env.OLBARUN_CAPTURE_DIR);
       await saveEvidence(diagnosticPage,path,'FAILURE');
     } catch(captureError) { failureCaptureError=String(captureError.message ?? captureError); }
   }
@@ -179,7 +183,7 @@ try {
         bodyPreview:(await diagnosticPage.locator('body').innerText({timeout:2000})).slice(0,500)};
     } catch(_) { /* Diagnostics must never override original error. */ }
   }
-  console.log(JSON.stringify(unverifiedRegionalObservation({ keyword, expectedHost, device, status: 'unknown', rank: null,
-    error: error.message,capturePaths,captureEvidence,failureCaptureError,pageDiagnostics }), null, 2));
+  console.log(JSON.stringify(unverifiedRegionalObservation({ keyword, expectedHost, device,collectorEnvironment,observedAt:new Date().toISOString(), status: 'unknown', rank: null,
+    error: error.message,capturePaths,captureEvidence,failureCaptureError,pageDiagnostics },collectorEnvironment), null, 2));
   process.exitCode = 1;
 } finally { await browser.close(); }
