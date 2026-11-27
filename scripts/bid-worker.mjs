@@ -1,3 +1,4 @@
+import {requestedNotebookObservation} from '../lib/notebook-transfer.ts';
 import {keywordAvailability} from '../lib/keyword-availability.ts';
 import {tradingWindow,TRADING_SCHEDULE,openingOrder,openingDecision,dailyRunState} from '../lib/trading-hours.ts';
 import { searchAccessDenied, SearchAccessDenied } from '../lib/search-access.ts';
@@ -28,7 +29,7 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const load=async id=>{const r=await db.query("SELECT (CASE WHEN id='auto' OR id LIKE 'auto-job:%' THEN (data::jsonb #- '{checkpoint,observations}') #- '{checkpoint,queue}' ELSE data::jsonb END)::text AS data FROM bid_states WHERE id=$1",[id]);return r.rows[0]?JSON.parse(r.rows[0].data):null};
 const save=(id,value)=>db.query('INSERT INTO bid_states(id,data) VALUES($1,$2) ON CONFLICT(id) DO UPDATE SET data=excluded.data',[id,JSON.stringify(value)]);
 const work=serialWork();let lastSearchStarted=0;
-const heartbeat=()=>save('auto-worker',{scheduleVersion:TRADING_SCHEDULE,policyVersion:BID_POLICY,priorityMode:true,resumeMode:true,multiGroup:true,lowestMode:true,strategy:'cost',state:shutdown?'stopping':'online',updatedAt:new Date().toISOString()});
+const heartbeat=()=>save('auto-worker',{rankSource:'WINDOWS_NOTEBOOK',scheduleVersion:TRADING_SCHEDULE,policyVersion:BID_POLICY,priorityMode:true,resumeMode:true,multiGroup:true,lowestMode:true,strategy:'cost',state:shutdown?'stopping':'online',updatedAt:new Date().toISOString()});
 async function request(c,method,path,body){
  const ts=String(Date.now()), signature=createHmac('sha256',c.NAVER_SECRET_KEY).update(`${ts}.${method}.${path.split('?')[0]}`).digest('base64');
  const res=await fetch('https://api.searchad.naver.com'+path,{method,signal:AbortSignal.timeout(20000),headers:{'Content-Type':'application/json','X-Timestamp':ts,'X-API-KEY':c.NAVER_API_KEY,'X-Customer':c.NAVER_CUSTOMER_ID,'X-Signature':signature},...(body?{body:JSON.stringify(body)}:{})});
@@ -42,13 +43,9 @@ async function execute(job,key){
  const stopped=async()=>{const cancel=await cancelled();const time=tradingWindow(Date.now());return cancel||!time.allowed||time.dayKey!==runDate;};
  try{
   if(job.policyVersion!==BID_POLICY||job.scheduleVersion!==TRADING_SCHEDULE){await update({state:'failed',message:'입찰 규칙 업데이트 전 작업입니다. 처음부터 다시 실행하세요.'});return;}
-  // Regional ads cannot be safely ranked from an unverified VPS search location.
-  // Configure exact Naver ad-group IDs in REGIONAL_ADGROUP_IDS (comma-separated).
-  // Fail closed before any rank observation or Naver bid API write.
-  // All account ad groups are Busan-only. Until a trustworthy regional
-  // observation provider exists, fail closed for every group, including new ones.
-  await update({state:'failed',stage:'지역 순위 검증',message:'일반 PC·모바일 순위는 읽기 전용으로 조회 · 지역 타겟팅과 VPS 검색 위치 일치 미검증 · 자동입찰 차단 · 금액 유지',errorCode:'REGION_UNVERIFIED'});
-  return;
+  if(process.env.NOTEBOOK_RANKS_ENABLED!=='1'||process.env.NOTEBOOK_LOCATION_CONFIRMED!=='KR-26'){
+   await update({state:'failed',stage:'노트북 연결',message:'부산 노트북 순위 연결 설정 필요 · 금액 유지',errorCode:'REGION_UNVERIFIED'});return;
+  }
   await update({state:'running',message:'우선순위 조회 · 조회 직후 입찰'});
   const raw=await db.query("SELECT data FROM bid_states WHERE id='credentials'");
   if(!raw.rows.length)throw Error('저장된 네이버 연결 정보가 없습니다.');
@@ -89,41 +86,21 @@ async function execute(job,key){
       remaining=reflectionRemaining(changedAt,Date.now(),job.waitSeconds);
      }
      await heartbeat();const r=byId.get(row.id),host=siteForRow(r);let observation;
-     const query=async()=>work(async()=>{
-      const access=await load('search-access');
-      while(access?.state==='blocked'&&Date.now()<access.retryAt){
-       if(await stopped())return '';
-       await update({message:'전체 검색 조회 휴식 · 접근 거부 재확인 대기',retryAt:access.retryAt});
-       await sleep(Math.min(5000,access.retryAt-Date.now()));
+     const collector=await load('notebook-collector');
+     observation=collector&&Date.now()-Date.parse(collector.updatedAt)<45000?await work(async()=>{
+      if(await stopped())return null;
+      const requestedAt=Date.now(),request={requestId:randomUUID(),keywordId:r.id,keyword:r.keyword,expectedHost:host,device:job.device,requestedAt,expiresAt:requestedAt+180000,jobKey:key,jobId:job.jobId};
+      await save('notebook-request',request);
+      await update({message:r.keyword+' · 부산 노트북 순위 응답 대기'});
+      while(Date.now()<request.expiresAt){
+       if(await stopped())return null;
+       const o=await load(`notebook-rank:${job.device}:${r.id}`);
+       if(requestedNotebookObservation(o,request,Date.now()))return {...o,notebookRequest:request};
+       await sleep(2000);
       }
-      const delay=searchDelay(lastSearchStarted,Date.now());
-      if(delay)await sleep(delay);
-      if(await stopped())return '';
-      lastSearchStarted=Date.now();
-      try{const {stdout}=await run(process.execPath,[checker,r.keyword,host,job.device],{timeout:180000,maxBuffer:1024*1024});if(searchAccessDenied(stdout))await save('search-access',{state:'blocked',retryAt:Date.now()+10*60*1000,updatedAt:new Date().toISOString()});return stdout;}
-      catch(error){if(searchAccessDenied(String(error.stdout??''))){await save('search-access',{state:'blocked',retryAt:Date.now()+10*60*1000,updatedAt:new Date().toISOString()});return String(error.stdout);}return '';}
-     });
-     let output=await query();
-     if(searchAccessDenied(output)){
-      const retryAt=Date.now()+10*60*1000;
-      await save('search-access',{state:'blocked',retryAt,updatedAt:new Date().toISOString()});
-      await save(`rank:${job.device}:${r.id}`,{id:r.id,keyword:r.keyword,device:job.device,host,status:'access_denied',rank:null,observedAt:new Date().toISOString(),observedCount:0});
-      while(Date.now()<retryAt){
-       if(await stopped())return {rank:null,device:job.device,observedAt:Date.now()};
-       await update({message:`네이버 검색 접근 거부(403) · 전체 조회 중단 · ${new Date(retryAt).toLocaleTimeString('ko-KR',{timeZone:'Asia/Seoul'})} 한 번 재확인`,retryAt});
-       await heartbeat();await sleep(Math.min(5000,retryAt-Date.now()));
-      }
-      if(await stopped())return {rank:null,device:job.device,observedAt:Date.now()};
-      output=await query();
-      if(searchAccessDenied(output)){
-       await save('search-access',{state:'blocked',retryAt:Date.now()+10*60*1000,updatedAt:new Date().toISOString()});
-       throw new SearchAccessDenied();
-      }
-      if(!output)throw new SearchAccessDenied();
-      await save('search-access',{state:'available',updatedAt:new Date().toISOString()});
-     }
-     try{observation=JSON.parse(output);if(observation.keyword!==r.keyword||observation.device!==job.device||observation.expectedHost!==host)throw Error('identity');}
-     catch{observation={status:'unknown',rank:null,observedAt:new Date().toISOString(),observedCount:0};}
+      return null;
+     }):null;
+     if(!observation)observation={status:'unknown',rank:null,observedAt:new Date().toISOString(),observedCount:0};
      const oldRank=await load(`rank:${job.device}:${r.id}`);
      await save(`rank:${job.device}:${r.id}`,{id:r.id,keyword:r.keyword,device:job.device,host,...observation,ads:undefined,optimization:oldRank?.optimization,availability:oldRank?.availability});
      completed++;await update({completed:Math.min(completed,rows.length),message:'순위 조회 · '+r.keyword});
@@ -169,6 +146,7 @@ async function execute(job,key){
       if(!Array.isArray(creatives)||!creatives.some(ad=>ad.nccAdId===observation.adId&&ad.nccAdgroupId===kw.nccAdgroupId))throw Error('Naver keyword/group identity changed');
      }
      stage='증감액 안전 검증';
+     if(!requestedNotebookObservation(observation,observation.notebookRequest,Date.now()))throw Error('Rank is not fresh or outside target');
      assertCostBid(r,original,kw,group,actual,decision.next,observation,job.device,Date.now(),decision.action);
      const attempt={id:randomUUID(),jobId:job.jobId,keywordId:id,keyword:r.keyword,before:actual,after:decision.next,action:decision.action,state:'pending',time:new Date().toISOString()};
      if(await stopped())return {changed:false,stopped:true,status:'stopped',bid:actual};
@@ -200,8 +178,6 @@ async function execute(job,key){
     if(Date.now()-fresh.observedAt>60000)fresh=await ports.observe(row);
     return work(async()=>{
      if(await stopped())return {changed:false,stopped:true,status:'stopped',bid:row.bid};
-     const access=await load('search-access');
-     if(access?.state==='blocked'&&access.retryAt>Date.now())return {changed:false,status:'unknown',bid:row.bid};
      if(Date.now()-fresh.observedAt>60000)return {changed:false,status:'unknown',bid:row.bid};
      return manage(row,fresh);
     });

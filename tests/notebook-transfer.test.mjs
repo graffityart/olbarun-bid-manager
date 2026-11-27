@@ -13,3 +13,18 @@ test('accepted notebook result strips provenance claims, credentials and capture
  for(const patch of [{collectorEnvironment:'VPS'},{rank:0},{source:null},{observedAt:new Date(now-60001).toISOString()},{status:'unknown',rank:8},{adId:null}])assert.throws(()=>notebookObservation({...input,...patch},now));
  assert.equal(notebookObservation({...input,status:'unknown',rank:null},now).rank,null);
 });
+test('task authentication cannot be reused on the observation endpoint',async()=>{
+ const {NOTEBOOK_TASK_ENDPOINT}=await import('../lib/notebook-transfer.ts');
+ const sig=notebookSignature('{}',timestamp,secret,NOTEBOOK_TASK_ENDPOINT);
+ assert.equal(validNotebookSignature('{}',timestamp,sig,secret,now,NOTEBOOK_TASK_ENDPOINT),true);
+ assert.equal(validNotebookSignature('{}',timestamp,sig,secret,now),false);
+});
+test('only the requested fresh notebook result can reach a bid decision',async()=>{
+ const {requestedNotebookObservation}=await import('../lib/notebook-transfer.ts');
+ const request={requestId:'abcd',keyword:'부산철거',expectedHost:'lastwar.co.kr',device:'PC',requestedAt:now-1000,expiresAt:now+180000};
+ const o={...request,collectorEnvironment:'WINDOWS_NOTEBOOK',observedAt:new Date(now).toISOString()};
+ assert.equal(requestedNotebookObservation(o,request,now),true);
+ for(const patch of [{requestId:'old'},{device:'MOBILE'},{keyword:'다른키워드'},{expectedHost:'other.kr'},{collectorEnvironment:'VPS'},{observedAt:new Date(now-2000).toISOString()}])assert.equal(requestedNotebookObservation({...o,...patch},request,now),false);
+ assert.equal(requestedNotebookObservation(o,request,now+60001),false);
+ assert.equal(requestedNotebookObservation(o,{...request,expiresAt:now-1},now),false);
+});

@@ -1,6 +1,6 @@
 import {withManagementLock} from '@/lib/db';
 import {siteForRow} from '@/lib/ad-sites';
-import {NOTEBOOK_MAX_BYTES,notebookObservation,validNotebookSignature} from '@/lib/notebook-transfer';
+import {NOTEBOOK_MAX_BYTES,notebookObservation,validNotebookSignature,requestedNotebookObservation} from '@/lib/notebook-transfer';
 export const runtime='nodejs';
 export async function POST(req:Request){
  const secret=process.env.NOTEBOOK_COLLECTOR_SECRET;
@@ -13,9 +13,12 @@ export async function POST(req:Request){
  let observation:ReturnType<typeof notebookObservation>;
  try{observation=notebookObservation(JSON.parse(body));}catch{return Response.json({error:'Invalid or stale observation'},{status:400});}
  try{return await withManagementLock(async db=>{
+  const requestRow=observation.requestId?await db.prepare('SELECT data FROM bid_states WHERE id=?').bind('notebook-request').first():null;
+  const request=requestRow?JSON.parse(requestRow.data):null;
+  if(observation.requestId&&!requestedNotebookObservation(observation,request))return Response.json({error:'Expired or mismatched notebook request'},{status:409});
   const main=await db.prepare("SELECT data FROM bid_states WHERE id=?").bind('main').first();
   const state=main?JSON.parse(main.data):null;
-  const matches=state?.mode==='live'&&Array.isArray(state.rows)?state.rows.filter((r:any)=>r.keyword===observation.keyword&&siteForRow(r)===observation.expectedHost):[];
+  const matches=state?.mode==='live'&&Array.isArray(state.rows)?state.rows.filter((r:any)=>r.keyword===observation.keyword&&siteForRow(r)===observation.expectedHost&&(!request||r.id===request.keywordId)):[];
   if(matches.length!==1||typeof matches[0].id!=='string')return Response.json({error:'Keyword and advertising group must match exactly one saved row'},{status:409});
   const id=`notebook-rank:${observation.device}:${matches[0].id}`;
   const previous=await db.prepare('SELECT data FROM bid_states WHERE id=?').bind(id).first();

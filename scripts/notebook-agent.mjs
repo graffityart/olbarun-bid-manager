@@ -1,0 +1,35 @@
+// Notebook search agent: accepts authenticated server tasks; never calls the bid API.
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+import {fileURLToPath} from 'node:url';
+import {readFile} from 'node:fs/promises';
+import {notebookSignature,notebookObservation,NOTEBOOK_ENDPOINT,NOTEBOOK_TASK_ENDPOINT} from '../lib/notebook-transfer.ts';
+const secret=process.env.NOTEBOOK_COLLECTOR_SECRET;
+if(!secret||secret.length<32)throw Error('Collector configuration required');
+const run=promisify(execFile),runner=fileURLToPath(new URL('./notebook-rank-check.mjs',import.meta.url));
+let stop=false;process.on('SIGTERM',()=>{stop=true});process.on('SIGINT',()=>{stop=true});
+const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+async function request(endpoint,body){
+ const timestamp=String(Date.now());
+ const response=await fetch('https://olbarun-bid-manager.vercel.app'+endpoint,{method:'POST',redirect:'error',signal:AbortSignal.timeout(15000),headers:{'Content-Type':'application/json','X-Notebook-Timestamp':timestamp,'X-Notebook-Signature':notebookSignature(body,timestamp,secret,endpoint)},body});
+ if(!response.ok)throw Error('Server rejected collector request: '+response.status);
+ return response.json();
+}
+console.log('Notebook agent online; waiting for server rank requests. No bid API access.');
+while(!stop){
+ try{
+  const {task}=await request(NOTEBOOK_TASK_ENDPOINT,'{}');
+  if(task){
+   if(!/^[a-f0-9-]{36}$/.test(task.requestId)||typeof task.keyword!=='string'||task.keyword.length>100||typeof task.expectedHost!=='string'||!['PC','MOBILE'].includes(task.device)||task.expiresAt<=Date.now()||task.expiresAt>Date.now()+240000)throw Error('Invalid server task');
+   const {stdout}=await run(process.execPath,[runner,task.keyword,task.expectedHost,task.device],{timeout:180000,maxBuffer:2*1024*1024,windowsHide:true});
+   const summary=JSON.parse(stdout),result=JSON.parse(await readFile(summary.resultFile,'utf8'));
+   if(result.keyword!==task.keyword||result.expectedHost!==task.expectedHost||result.device!==task.device||Date.now()>task.expiresAt)throw Error('Task identity or deadline changed');
+   const observation=notebookObservation({...result,requestId:task.requestId});
+   const receipt=await request(NOTEBOOK_ENDPOINT,JSON.stringify(observation));
+   if(receipt.accepted!==true||receipt.bidChanged!==false)throw Error('Unexpected server receipt');
+   console.log(JSON.stringify({at:new Date().toISOString(),device:task.device,status:result.status,rank:result.rank,source:result.source,stored:true}));
+  }
+ }catch(error){console.log(JSON.stringify({at:new Date().toISOString(),state:'waiting',message:/^Server rejected collector request: \d{3}$/.test(error.message)?error.message:'Collector task failed; no bid changes'}));}
+ if(process.argv.includes('--once'))break;
+ if(!stop)await pause(15000);
+}
