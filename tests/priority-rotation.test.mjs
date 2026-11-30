@@ -62,3 +62,27 @@ test('integrated scheduler follows 300 then 50 increases, two checks, ten reduct
  for(let i=0;i<7;i++){const r=await runPriorityRotation([row],'PC',180,{...ports,queue});queue=r.queue;}
  assert.deepEqual(writes,[['increase',700,1000],['increase',1000,1050],['increase',1050,1100],['reduce',1100,1090],['restore',1090,1100]]);
 });
+test('opening fast lane revisits synced or increased keywords before finishing the full population',async()=>{
+ const f=fixture(),queries=[];f.ports.openingFastLane=true;f.ports.singlePass=true;f.ports.order=rows.map(r=>r.id);
+ f.ports.observe=async r=>{queries.push({id:r.id,time:f.ports.now()});return {rank:8,source:'MAIN',observedAt:f.ports.now(),device:'PC'};};
+ f.ports.manage=async r=>{f.advance(90);return {changed:false,status:'monitoring',bid:80,retrySoon:true};};
+ await runPriorityRotation(rows,'PC',120,f.ports);
+ assert.ok(queries.filter(q=>q.id==='a').length>1);assert.ok(queries.findIndex((q,i)=>i>0&&q.id==='a')<queries.findIndex(q=>q.id==='d'));
+ assert.deepEqual([...new Set(queries.map(q=>q.id))],rows.map(r=>r.id));
+ for(const id of rows.map(r=>r.id)){const times=queries.filter(q=>q.id===id).map(q=>q.time);for(let i=1;i<times.length;i++)assert.ok(times[i]-times[i-1]>=120000);}
+ assert.equal(f.saved.nextManage,rows.length);
+});
+test('crash after a confirmed opening retry does not skip the next unvisited keyword on resume',async()=>{
+ const f=fixture();let visits=0;f.ports.openingFastLane=true;f.ports.singlePass=true;f.ports.order=rows.map(r=>r.id);
+ f.ports.observe=async r=>{if(r.id==='a')visits++;return {rank:8,source:'MAIN',observedAt:f.ports.now(),device:'PC'};};
+ f.ports.manage=async()=>{f.advance(90);return {changed:true,status:'increased',bid:1000};};
+ f.ports.event=async()=>{if(visits===2)throw Error('crash after confirmation');};
+ await assert.rejects(()=>runPriorityRotation(rows,'PC',120,f.ports));
+ const cp=f.saved;assert.equal(cp.pendingFastRetry,true);const cursor=cp.nextManage;
+ const job={group:'g',device:'PC',waitSeconds:120,strategy:'cost',ids:rows.map(r=>r.id)};const signature=resumeSignature(rows,job);
+ const result=resumeCheckpoint({...job,state:'stopped',checkpoint:cp,resumeSignature:signature},signature,[{state:'confirmed',keywordId:cp.pendingManageId,time:new Date(cp.pendingStartedAt).toISOString()}]);
+ assert.equal(result.nextManage,cursor);assert.equal(result.changes,cp.changes+1);assert.equal(result.pendingFastRetry,undefined);
+});
+test('a fresh outside rank with an unresolved bid hold is not scheduled as an urgent write retry',async()=>{
+ const f=fixture();f.ports.manage=async()=>({changed:false,status:'unknown',bid:80});const result=await runPriorityRotation(rows,'PC',180,f.ports);assert.equal(result.queue.entries.a.priority,1);assert.equal(result.queue.entries.a.dueAt,1300000);
+});

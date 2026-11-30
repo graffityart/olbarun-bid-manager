@@ -12,7 +12,7 @@ export type RotationPorts = {
   // Revalidate settings and the live effective bid before writing. Return the
   // actual bid when using a refreshed baseline; never retry an ambiguous write.
   apply(id: string, expectedBid: number, nextBid: number): Promise<void | boolean | {status: 'capped' | 'increased'; bid: number}>;
-  manage?(row: RotationRow, observation: RankResult): Promise<{changed:boolean;stopped?:boolean;bid:number;status:RotationEvent['status']}>;
+  manage?(row: RotationRow, observation: RankResult): Promise<{changed:boolean;stopped?:boolean;retrySoon?:boolean;bid:number;status:RotationEvent['status']}>;
   event(event: RotationEvent): Promise<void>;
   wait(seconds: number): Promise<void>;
 };

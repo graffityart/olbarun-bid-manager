@@ -1,3 +1,4 @@
+import {reconcileCostBaseline} from '../lib/cost-baseline.ts';
 import {requestedNotebookObservation} from '../lib/notebook-transfer.ts';
 import {keywordAvailability} from '../lib/keyword-availability.ts';
 import {tradingWindow,TRADING_SCHEDULE,openingOrder,openingDecision,dailyRunState} from '../lib/trading-hours.ts';
@@ -28,8 +29,10 @@ process.on('SIGINT',()=>{shutdown=true});process.on('SIGTERM',()=>{shutdown=true
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const load=async id=>{const r=await db.query("SELECT (CASE WHEN id='auto' OR id LIKE 'auto-job:%' THEN (data::jsonb #- '{checkpoint,observations}') #- '{checkpoint,queue}' ELSE data::jsonb END)::text AS data FROM bid_states WHERE id=$1",[id]);return r.rows[0]?JSON.parse(r.rows[0].data):null};
 const save=(id,value)=>db.query('INSERT INTO bid_states(id,data) VALUES($1,$2) ON CONFLICT(id) DO UPDATE SET data=excluded.data',[id,JSON.stringify(value)]);
-const work=serialWork();let lastSearchStarted=0;
-const heartbeat=()=>save('auto-worker',{rankSource:'WINDOWS_NOTEBOOK',scheduleVersion:TRADING_SCHEDULE,policyVersion:BID_POLICY,priorityMode:true,resumeMode:true,multiGroup:true,lowestMode:true,strategy:'cost',state:shutdown?'stopping':'online',updatedAt:new Date().toISOString()});
+const work=serialWork();let lastHeartbeat=0;
+const loadControl=async id=>{const r=await db.query("SELECT jsonb_build_object('jobId',data::jsonb->'jobId','state',data::jsonb->'state') AS data FROM bid_states WHERE id=$1",[id]);return r.rows[0]?.data??null;};
+const loadManagedRow=async id=>{const r=await db.query("SELECT data::jsonb->>'mode' AS mode,e.value AS row FROM bid_states,jsonb_array_elements(data::jsonb->'rows') e WHERE bid_states.id='main' AND e.value->>'id'=$1",[id]);return r.rows[0]??null;};
+const heartbeat=async()=>{const now=Date.now();if(!shutdown&&now-lastHeartbeat<5000)return;lastHeartbeat=now;await save('auto-worker',{rankSource:'WINDOWS_NOTEBOOK',scheduleVersion:TRADING_SCHEDULE,policyVersion:BID_POLICY,priorityMode:true,resumeMode:true,multiGroup:true,lowestMode:true,strategy:'cost',state:shutdown?'stopping':'online',updatedAt:new Date().toISOString()});};
 async function request(c,method,path,body){
  const ts=String(Date.now()), signature=createHmac('sha256',c.NAVER_SECRET_KEY).update(`${ts}.${method}.${path.split('?')[0]}`).digest('base64');
  const res=await fetch('https://api.searchad.naver.com'+path,{method,signal:AbortSignal.timeout(20000),headers:{'Content-Type':'application/json','X-Timestamp':ts,'X-API-KEY':c.NAVER_API_KEY,'X-Customer':c.NAVER_CUSTOMER_ID,'X-Signature':signature},...(body?{body:JSON.stringify(body)}:{})});
@@ -39,7 +42,7 @@ async function request(c,method,path,body){
 async function execute(job,key){
  let stage="초기화",activeKeyword="",runDate=null;
  const update=async patch=>db.query("UPDATE bid_states SET data=(data::jsonb || $1::jsonb)::text WHERE id=$3 AND data::jsonb->>'jobId'=$2 AND data::jsonb->>'state' IN ('queued','running')",[JSON.stringify({...patch,updatedAt:new Date().toISOString()}),job.jobId,key]);
- const cancelled=async()=>{await heartbeat();const current=await load(key);return shutdown||current?.jobId!==job.jobId||current.state!=='running'};
+ const cancelled=async()=>{await heartbeat();const current=await loadControl(key);return shutdown||current?.jobId!==job.jobId||current.state!=='running'};
  const stopped=async()=>{const cancel=await cancelled();const time=tradingWindow(Date.now());return cancel||!time.allowed||time.dayKey!==runDate;};
  try{
   if(job.policyVersion!==BID_POLICY||job.scheduleVersion!==TRADING_SCHEDULE){await update({state:'failed',message:'입찰 규칙 업데이트 전 작업입니다. 처음부터 다시 실행하세요.'});return;}
@@ -70,10 +73,10 @@ async function execute(job,key){
    const byId=new Map(rows.map(r=>[r.id,r]));
    let unavailableCount=0;let completed=resume?.nextObserve??0;if(!resume)cycle++;
    const singlePass=cycle<=2;let order;
-   if(singlePass&&!resume){const priorRanks=await db.query("SELECT data FROM bid_states WHERE id LIKE $1",[`rank:${job.device}:%`]);order=openingOrder(rows,priorRanks.rows.map(r=>JSON.parse(r.data)));}
+   if(singlePass&&!resume){const priorRanks=await db.query("SELECT jsonb_build_object('id',data::jsonb->'id','status',data::jsonb->'status','rank',data::jsonb->'rank','source',data::jsonb->'source')::text AS data FROM bid_states WHERE id LIKE $1 AND data::jsonb->>'id'=ANY($2::text[])",[`rank:${job.device}:%`,job.ids]);order=openingOrder(rows,priorRanks.rows.map(r=>JSON.parse(r.data)));}
    await update({unavailableCount:0,lastUnavailable:null,runDate,scheduleWaiting:false,nextStartAt:null,cycle,completed,total:rows.length,message:singlePass?`당일 ${cycle}회차 · 목표 밖 우선 증액`:resume?'중지 지점에서 이어서 처리':'미달 우선 조회 · 조회 직후 입찰',nextCycleAt:null});
    const ports={
-    singlePass,order,queue:priorityQueue,resume:resume??undefined,checkpoint:async checkpoint=>{await db.query("UPDATE bid_states SET data=(data::jsonb || $1::jsonb)::text WHERE id=$3 AND data::jsonb->>'jobId'=$2 AND data::jsonb->>'state' IN ('running','stop_requested')",[JSON.stringify({checkpoint,resumeSignature:resumeSignature(state.rows,job)}),job.jobId,key]);},
+    singlePass,openingFastLane:true,order,queue:priorityQueue,resume:resume??undefined,checkpoint:async checkpoint=>{await db.query("UPDATE bid_states SET data=(data::jsonb || $1::jsonb)::text WHERE id=$3 AND data::jsonb->>'jobId'=$2 AND data::jsonb->>'state' IN ('running','stop_requested')",[JSON.stringify({checkpoint,resumeSignature:resumeSignature(state.rows,job)}),job.jobId,key]);},
     deferReflectionWait:true,now:()=>Date.now(),stopped,wait:async seconds=>{await heartbeat();await sleep(seconds*1000)},
     observe:async row=>{
      const change=await load(`bid-change:${row.id}`),policy=await load(`cost:${job.device}:${row.id}`);
@@ -108,8 +111,8 @@ async function execute(job,key){
      return {rank:observation.status==='visible'?observation.rank:null,source:observation.source,device:job.device,observedAt:Date.parse(observation.observedAt)};
     },
     manage:async(row,fresh)=>{
-     const id=row.id,latest=await load('main');makeAutoJob(latest,job.ids,job.device,job.waitSeconds,job.jobId);
-     const r=latest.rows.find(r=>r.id===id),original=byId.get(id);activeKeyword=r?.keyword??id;stage='감액 설정 검증';
+     const id=row.id,latest=await loadManagedRow(id);if(latest?.mode!=='live')throw Error('Settings changed');
+     const r=latest.row,original=byId.get(id);activeKeyword=r?.keyword??id;stage='감액 설정 검증';
      if(!r||r.target!==original.target||r.max!==original.max||r.min!==original.min||groupKey(r)!==groupKey(original)||r.keyword!==original.keyword)throw Error('Settings changed');
      const key=`cost:${job.device}:${id}`,previous=await load(key),observation=await load(`rank:${job.device}:${id}`);
      let availabilityChecked=false;
@@ -133,11 +136,13 @@ async function execute(job,key){
      }
      availabilityChecked=true;
      if(observation?.availability)await save(`rank:${job.device}:${id}`,{...observation,availability:null});
-     if(r.bid!==actual){
+     if(r.bid!==actual||previous?.appliedBid!==undefined&&previous.appliedBid!==actual){
+      const attempt=await db.query("SELECT EXISTS(SELECT 1 FROM bid_states WHERE id LIKE 'bid-attempt:%' AND data::jsonb->>'keywordId'=$1 AND data::jsonb->>'state'='pending') AS pending",[id]);
+      const baseline=reconcileCostBaseline(previous,actual,Date.now(),attempt.rows[0].pending);
       await db.query("UPDATE bid_states SET data=jsonb_set(data::jsonb,ARRAY['rows',x.idx::text,'bid'],$1::jsonb)::text FROM (SELECT (ordinality-1) idx FROM bid_states,jsonb_array_elements(data::jsonb->'rows') WITH ORDINALITY e WHERE id='main' AND e.value->>'id'=$2) x WHERE bid_states.id='main'",[JSON.stringify(actual),id]);
-      // Never make a second change using a rank captured at an uncertain bid.
-      await update({message:r.keyword+' · 실제 금액 갱신 · 다음 조회 후 판단'});
-      return {changed:false,status:'monitoring',bid:actual};
+      const reason=baseline.blocked?'미확정 입찰·감액 기록 확인 필요 · 금액 유지':'실제 금액 동기화 · 반영 대기 후 우선 재조회';
+      if(baseline.state)await display(baseline.state,reason);else await update({message:r.keyword+' · '+reason});
+      return {changed:false,status:baseline.blocked?'unknown':'monitoring',bid:actual,retrySoon:!baseline.blocked};
      }
      const decision=openingDecision(costDecision({bid:actual,min:r.min??70,max:r.max,target:r.target,rank:fresh.rank,source:observation?.source??null,device:job.device,group:groupKey(r),observedAt:fresh.observedAt,now:Date.now(),waitSeconds:job.waitSeconds,stableChecks:2,exactRank:!!job.lowestRank,reductionAmount:10},previous),actual,cycle);
      if(decision.action==='hold'||(job.strategy!=='cost'&&decision.action==='reduce')){await display(decision.state,job.strategy!=='cost'&&decision.action==='reduce'?'목표 이내 · 금액 유지':decision.reason);return {changed:false,status:'monitoring',bid:actual};}
@@ -193,7 +198,7 @@ async function execute(job,key){
   const message=error.name==='SearchAccessDenied'?'네이버 검색 접근 거부(403) · 재확인 실패로 자동입찰 종료 · 금액 유지':`${activeKeyword?activeKeyword+' · ':''}${stage} 실패: ${detail}`;
   console.error(message);await update({state:'failed',stage,message,errorCode:detail});
  }
- const current=await load(key);
+ const current=await loadControl(key);
  if(current?.jobId===job.jobId&&['running','stop_requested'].includes(current.state)) await db.query("UPDATE bid_states SET data=(data::jsonb || $1::jsonb)::text WHERE id=$3 AND data::jsonb->>'jobId'=$2",[JSON.stringify({state:'stopped',message:'자동입찰 중지',updatedAt:new Date().toISOString()}),job.jobId,key]);
 }
 try{
@@ -205,7 +210,7 @@ try{
  const tasks=new Map();
  while(!shutdown){
   await heartbeat();
-  const records=await db.query("SELECT id,(CASE WHEN data::jsonb->>'state'='queued' THEN data::jsonb ELSE (data::jsonb #- '{checkpoint,observations}') #- '{checkpoint,queue}' END)::text AS data FROM bid_states WHERE id='auto' OR id LIKE 'auto-job:%' ORDER BY id");
+  const records=await db.query("SELECT id,(CASE WHEN data::jsonb->>'state'='queued' THEN data::jsonb ELSE jsonb_build_object('jobId',data::jsonb->'jobId','state',data::jsonb->'state') END)::text AS data FROM bid_states WHERE id='auto' OR id LIKE 'auto-job:%' ORDER BY id");
   for(const record of records.rows){
    const job=JSON.parse(record.data),key=record.id;
    if(job.state==='queued'&&!tasks.has(key)){
