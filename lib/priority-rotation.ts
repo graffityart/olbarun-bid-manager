@@ -20,6 +20,7 @@ export async function runPriorityRotation(rows:RotationRow[],device:'PC'|'MOBILE
  const queue=structuredClone(ports.resume?.queue??ports.queue??{entries:Object.fromEntries(ids.map(id=>[id,{dueAt:0,priority:1 as const,lastRun:0}])),urgentBurst:0,turn:0});
  if(!validPriorityQueue(ids,queue))throw Error('Invalid priority queue');
  const cp:PriorityCheckpoint=ports.resume?structuredClone(ports.resume):{version:2,ids,device,phase:'manage',nextObserve:0,nextManage:0,changes:0,observations:{},queue,singlePass:!!ports.singlePass,openingFastLane:!!ports.openingFastLane,order:ports.singlePass?(ports.order??ids):undefined};cp.queue=queue;
+ if(ports.openingFastLane!==undefined)cp.openingFastLane=ports.openingFastLane;
  if(cp.singlePass&&(!Array.isArray(cp.order)||cp.order.length!==ids.length||new Set(cp.order).size!==ids.length||cp.order.some(id=>!byId.has(id))))throw Error('Invalid opening order');
  if(cp.version!==2||cp.device!==device||JSON.stringify(cp.ids)!==JSON.stringify(ids)||!['manage','complete'].includes(cp.phase)||!Number.isInteger(cp.nextManage)||cp.nextManage<0||cp.nextManage>ids.length||cp.pendingManageId)throw Error('Invalid priority checkpoint');
  const persist=async()=>ports.checkpoint?.(structuredClone(cp));

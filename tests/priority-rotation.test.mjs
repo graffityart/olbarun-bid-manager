@@ -86,3 +86,11 @@ test('crash after a confirmed opening retry does not skip the next unvisited key
 test('a fresh outside rank with an unresolved bid hold is not scheduled as an urgent write retry',async()=>{
  const f=fixture();f.ports.manage=async()=>({changed:false,status:'unknown',bid:80});const result=await runPriorityRotation(rows,'PC',180,f.ports);assert.equal(result.queue.entries.a.priority,1);assert.equal(result.queue.entries.a.dueAt,1300000);
 });
+
+test('resuming an older opening checkpoint enables fast retries without resetting progress',async()=>{
+ const f=fixture();f.ports.singlePass=true;f.ports.manage=async()=>{f.stop();return {changed:false,status:'monitoring',bid:80,retrySoon:true};};
+ await runPriorityRotation(rows,'PC',120,f.ports);const cp=f.saved;delete cp.openingFastLane;assert.equal(cp.nextManage,1);
+ f.resume();f.advance(120);f.events.length=0;f.ports.resume=cp;f.ports.openingFastLane=true;
+ f.ports.manage=async()=>{f.stop();return {changed:false,status:'monitoring',bid:80};};
+ await runPriorityRotation(rows,'PC',120,f.ports);assert.equal(f.events[0],'query:a');assert.equal(f.saved.nextManage,1);assert.equal(f.saved.openingFastLane,true);
+});
