@@ -76,7 +76,7 @@ async function execute(job,key){
    if(singlePass&&!resume){const priorRanks=await db.query("SELECT jsonb_build_object('id',data::jsonb->'id','status',data::jsonb->'status','rank',data::jsonb->'rank','source',data::jsonb->'source')::text AS data FROM bid_states WHERE id LIKE $1 AND data::jsonb->>'id'=ANY($2::text[])",[`rank:${job.device}:%`,job.ids]);order=openingOrder(rows,priorRanks.rows.map(r=>JSON.parse(r.data)));}
    await update({unavailableCount:0,lastUnavailable:null,runDate,scheduleWaiting:false,nextStartAt:null,cycle,completed,total:rows.length,message:singlePass?`당일 ${cycle}회차 · 목표 밖 우선 증액`:resume?'중지 지점에서 이어서 처리':'미달 우선 조회 · 조회 직후 입찰',nextCycleAt:null});
    const ports={
-    singlePass,openingFastLane:true,order,queue:priorityQueue,resume:resume??undefined,checkpoint:async checkpoint=>{await db.query("UPDATE bid_states SET data=(data::jsonb || $1::jsonb)::text WHERE id=$3 AND data::jsonb->>'jobId'=$2 AND data::jsonb->>'state' IN ('running','stop_requested')",[JSON.stringify({checkpoint,resumeSignature:resumeSignature(state.rows,job)}),job.jobId,key]);},
+    singlePass,openingFastLane:true,openingNewPerRetry:3,order,queue:priorityQueue,resume:resume??undefined,checkpoint:async checkpoint=>{await db.query("UPDATE bid_states SET data=(data::jsonb || $1::jsonb)::text WHERE id=$3 AND data::jsonb->>'jobId'=$2 AND data::jsonb->>'state' IN ('running','stop_requested')",[JSON.stringify({checkpoint,resumeSignature:resumeSignature(state.rows,job)}),job.jobId,key]);},
     deferReflectionWait:true,now:()=>Date.now(),stopped,wait:async seconds=>{await heartbeat();await sleep(seconds*1000)},
     observe:async row=>{
      const change=await load(`bid-change:${row.id}`),policy=await load(`cost:${job.device}:${row.id}`);

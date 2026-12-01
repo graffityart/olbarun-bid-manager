@@ -17,7 +17,7 @@ export function resumeCheckpoint(previous:any,signature:string,attempts:any[]){
   if(attempts.some(a=>a.state==='pending'))throw Error('확정되지 않은 입찰 요청이 있습니다. 네이버 입찰가를 확인하고 동기화한 뒤 처음부터 실행하세요.');
   if(checkpoint.pendingManageId){
    const confirmed=attempts.some(a=>a.keywordId===checkpoint.pendingManageId&&Date.parse(a.time)>=checkpoint.pendingStartedAt&&a.state==='confirmed');
-   if(confirmed){if(!checkpoint.pendingFastRetry)checkpoint.nextManage++;checkpoint.changes++;}
+   if(confirmed){if(attempts.some(a=>a.keywordId===checkpoint.pendingManageId&&Date.parse(a.time)>=checkpoint.pendingStartedAt&&a.state==='confirmed'&&a.action==='reduce'))checkpoint.queue.entries[checkpoint.pendingManageId].safetyRetry=true;if(!checkpoint.pendingFastRetry)checkpoint.nextManage++;checkpoint.changes++;}
    checkpoint.nextObserve=checkpoint.nextManage;checkpoint.observations={};delete checkpoint.pendingFastRetry;delete checkpoint.pendingManageId;delete checkpoint.pendingStartedAt;
   }
   return checkpoint;
@@ -36,6 +36,6 @@ export function resumeCheckpoint(previous:any,signature:string,attempts:any[]){
 }
 export function publicJob(job:any){
  if(!job)return null;const {resumeSignature,...result}=job;
- if(job.checkpoint){const {observations,queue,order,ids,...summary}=job.checkpoint;result.checkpoint={...summary,total:ids?.length??job.ids?.length??0};}
+ if(job.checkpoint){const {observations,queue,order,ids,...summary}=job.checkpoint;result.checkpoint={...summary,turn:queue?.turn,total:ids?.length??job.ids?.length??0};}
  return result;
 }

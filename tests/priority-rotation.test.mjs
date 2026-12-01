@@ -94,3 +94,24 @@ test('resuming an older opening checkpoint enables fast retries without resettin
  f.ports.manage=async()=>{f.stop();return {changed:false,status:'monitoring',bid:80};};
  await runPriorityRotation(rows,'PC',120,f.ports);assert.equal(f.events[0],'query:a');assert.equal(f.saved.nextManage,1);assert.equal(f.saved.openingFastLane,true);
 });
+
+test('three new keywords precede each ordinary retry and reflection waits remain intact',async()=>{
+ const f=fixture(),queries=[];Object.assign(f.ports,{singlePass:true,openingFastLane:true,openingNewPerRetry:3});
+ f.ports.observe=async r=>{queries.push(r.id);return {rank:8,source:'MAIN',device:'PC',observedAt:f.ports.now()};};
+ f.ports.manage=async()=>{f.advance(180);return {changed:true,status:'increased',bid:1000};};
+ const many=Array.from({length:10},(_,i)=>({...rows[0],id:String(i)}));await runPriorityRotation(many,'PC',120,f.ports);
+ assert.deepEqual(queries,['0','1','2','0','3','4','5','1','6','7','8','2','9']);assert.equal(f.saved.nextManage,10);
+});
+test('reduction confirmation bypasses the new keyword quota after its reflection delay',async()=>{
+ const f=fixture(),queries=[];Object.assign(f.ports,{singlePass:true,openingFastLane:true,openingNewPerRetry:3});let reduced=false;
+ f.ports.observe=async r=>{queries.push(r.id);return {rank:3,source:'MAIN',device:'PC',observedAt:f.ports.now()};};
+ f.ports.manage=async r=>{f.advance(120);if(!reduced){reduced=true;return {changed:true,status:'reduced',bid:690};}return {changed:false,status:'monitoring',bid:700};};
+ await runPriorityRotation(rows,'PC',120,f.ports);assert.deepEqual(queries.slice(0,3),['a','b','a']);assert.equal(f.saved.queue.entries.a.safetyRetry,false);
+});
+test('the three-new quota survives stop and resume',async()=>{
+ const f=fixture();Object.assign(f.ports,{singlePass:true,openingFastLane:true,openingNewPerRetry:3});
+ f.ports.manage=async()=>{f.advance(120);f.stop();return {changed:true,status:'increased',bid:1000};};
+ await runPriorityRotation(rows,'PC',120,f.ports);assert.equal(f.saved.openingNewSinceRetry,1);
+ f.ports.resume=f.saved;f.resume();f.events.length=0;f.ports.manage=async()=>{f.advance(120);return {changed:false,status:'monitoring',bid:700};};
+ await runPriorityRotation(rows,'PC',120,f.ports);assert.deepEqual(f.events.slice(0,3),['query:b','query:c','query:a']);
+});
