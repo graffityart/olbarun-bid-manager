@@ -28,3 +28,14 @@ export function dailyRunState(date:string,completed:number,job:{runDate?:string;
  const cycle=Number.isInteger(job.cycle)&&job.cycle!>0?job.cycle!:1;
  return checkpoint.phase==='complete'?{cycle:Math.max(rounds,cycle),resume:null}:{cycle,resume:checkpoint};
 }
+
+// Carry only keyword identities across business days, never observations or
+// pending writes. Every carried keyword is searched and validated afresh.
+export function coverageRemainder(checkpoint:any):string[]{
+ if(checkpoint?.version!==2||!checkpoint.singlePass||checkpoint.phase!=='manage'||!Array.isArray(checkpoint.order)||!Number.isInteger(checkpoint.nextManage)||checkpoint.nextManage<0||checkpoint.nextManage>checkpoint.order.length)return [];
+ return checkpoint.order.slice(checkpoint.nextManage).filter((id:unknown):id is string=>typeof id==='string');
+}
+export function coverageOrder(rows:{id:string;target:number}[],ranks:any[],remaining:string[]):string[]{
+ const allowed=new Set(rows.map(r=>r.id)),carry=[...new Set(remaining)].filter(id=>allowed.has(id)),seen=new Set(carry);
+ return [...carry,...openingOrder(rows,ranks).filter(id=>!seen.has(id))];
+}

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {tradingWindow,openingOrder,openingDecision,dailyRunState} from '../lib/trading-hours.ts';
+import {tradingWindow,openingOrder,openingDecision,dailyRunState,coverageRemainder,coverageOrder} from '../lib/trading-hours.ts';
 import {runPriorityRotation} from '../lib/priority-rotation.ts';
 import {costDecision} from '../lib/cost-policy.ts';
 const time=s=>Date.parse(s+'+09:00');
@@ -55,4 +55,16 @@ test('opening pass resumes its saved order and does not repeat completed keyword
  const rows=['a','b','c'].map(id=>({id,bid:700,max:3000,target:3}));let stop=false,saved;const seen=[];let pause=true;
  const ports={singlePass:true,order:['c','b','a'],now:()=>1000000,stopped:async()=>stop,wait:async()=>{},checkpoint:async cp=>{saved=cp;if(pause&&cp.nextManage===1)stop=true;},observe:async r=>({rank:8,source:'MAIN',device:'PC',observedAt:1000000}),manage:async r=>{seen.push(r.id);return {changed:true,status:'increased',bid:1000};},apply:async()=>{},event:async()=>{}};
  await runPriorityRotation(rows,'PC',180,ports);assert.deepEqual(seen,['c']);pause=false;stop=false;ports.resume=saved;await runPriorityRotation(rows,'PC',180,ports);assert.deepEqual(seen,['c','b','a']);
+});
+
+test('unfinished opening coverage continues next business day without reusing a pending observation',async()=>{
+ const rows=['a','b','c','d'].map(id=>({id,bid:700,max:3000,target:3}));
+ const cp={version:2,singlePass:true,phase:'manage',order:['a','b','c','d'],nextManage:2,pendingManageId:'c',observations:{c:{rank:8}}};
+ const carry=coverageRemainder(cp);assert.deepEqual(carry,['c','d']);
+ const order=coverageOrder(rows,[{id:'a',status:'visible',source:'MORE',rank:1}],carry);assert.deepEqual(order,['c','d','a','b']);
+ const seen=[];await runPriorityRotation(rows,'PC',180,{singlePass:true,order,now:()=>1000000,stopped:async()=>false,wait:async()=>{},observe:async r=>{seen.push(r.id);return {rank:null,device:'PC',observedAt:1000000};},manage:async(r,o)=>{assert.equal(o.rank,null);return {changed:false,status:'unknown',bid:700};},event:async()=>{},apply:async()=>{throw Error('no stale write');}});assert.deepEqual(seen,order);
+});
+test('carry filters removed keywords and duplicates, then includes every current keyword once',()=>{
+ const rows=['a','b','c'].map(id=>({id,target:3}));assert.deepEqual(coverageOrder(rows,[],['deleted','b','b']),['b','a','c']);
+ for(const cp of [null,{version:2,singlePass:true,phase:'complete',order:['a'],nextManage:1},{version:2,singlePass:false,phase:'manage',order:['a'],nextManage:0},{version:2,singlePass:true,phase:'manage',order:['a'],nextManage:-1}])assert.deepEqual(coverageRemainder(cp),[]);
 });

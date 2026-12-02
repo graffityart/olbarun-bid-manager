@@ -115,3 +115,11 @@ test('the three-new quota survives stop and resume',async()=>{
  f.ports.resume=f.saved;f.resume();f.events.length=0;f.ports.manage=async()=>{f.advance(120);return {changed:false,status:'monitoring',bid:700};};
  await runPriorityRotation(rows,'PC',120,f.ports);assert.deepEqual(f.events.slice(0,3),['query:b','query:c','query:a']);
 });
+
+test('six-new coverage quota limits ordinary retries to one per six new keywords',async()=>{
+ const f=fixture(),queries=[];Object.assign(f.ports,{singlePass:true,openingFastLane:true,openingNewPerRetry:6});
+ f.ports.observe=async r=>{queries.push(r.id);return {rank:8,source:'MAIN',device:'PC',observedAt:f.ports.now()};};
+ f.ports.manage=async()=>{f.advance(180);return {changed:true,status:'increased',bid:1000};};
+ const many=Array.from({length:14},(_,i)=>({...rows[0],id:String(i)}));await runPriorityRotation(many,'PC',120,f.ports);
+ assert.deepEqual(queries,['0','1','2','3','4','5','0','6','7','8','9','10','11','1','12','13']);
+});

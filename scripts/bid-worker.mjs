@@ -1,7 +1,7 @@
 import {reconcileCostBaseline} from '../lib/cost-baseline.ts';
 import {requestedNotebookObservation} from '../lib/notebook-transfer.ts';
 import {keywordAvailability} from '../lib/keyword-availability.ts';
-import {tradingWindow,TRADING_SCHEDULE,openingOrder,openingDecision,dailyRunState} from '../lib/trading-hours.ts';
+import {tradingWindow,TRADING_SCHEDULE,openingOrder,openingDecision,dailyRunState,coverageRemainder,coverageOrder} from '../lib/trading-hours.ts';
 import { searchAccessDenied, SearchAccessDenied } from '../lib/search-access.ts';
 import { reflectionRemaining } from '../lib/reflection-wait.ts';
 // Persistent VPS worker. No job is created here; only authenticated UI requests run.
@@ -40,7 +40,7 @@ async function request(c,method,path,body){
  return res.json(); // A write timeout/invalid response is never retried.
 }
 async function execute(job,key){
- let stage="초기화",activeKeyword="",runDate=null;
+ let stage="초기화",activeKeyword="",runDate=null;let carryIds=[];
  const update=async patch=>db.query("UPDATE bid_states SET data=(data::jsonb || $1::jsonb)::text WHERE id=$3 AND data::jsonb->>'jobId'=$2 AND data::jsonb->>'state' IN ('queued','running')",[JSON.stringify({...patch,updatedAt:new Date().toISOString()}),job.jobId,key]);
  const cancelled=async()=>{await heartbeat();const current=await loadControl(key);return shutdown||current?.jobId!==job.jobId||current.state!=='running'};
  const stopped=async()=>{const cancel=await cancelled();const time=tradingWindow(Date.now());return cancel||!time.allowed||time.dayKey!==runDate;};
@@ -63,6 +63,8 @@ async function execute(job,key){
     await sleep(5000);continue;
    }
    if(runDate!==clock.dayKey){
+    const currentRun=await load(key);
+    carryIds=currentRun?.runDate&&currentRun.runDate!==clock.dayKey?coverageRemainder(currentRun.checkpoint):[];
     const daily=await load(dailyKey);const sameDay=daily?.date===clock.dayKey;
     const dailyState=dailyRunState(clock.dayKey,sameDay?(daily.completedRounds??0):0,job,resume);
     cycle=dailyState.cycle;resume=dailyState.resume;runDate=clock.dayKey;
@@ -73,10 +75,10 @@ async function execute(job,key){
    const byId=new Map(rows.map(r=>[r.id,r]));
    let unavailableCount=0;let completed=resume?.nextObserve??0;if(!resume)cycle++;
    const singlePass=cycle<=2;let order;
-   if(singlePass&&!resume){const priorRanks=await db.query("SELECT jsonb_build_object('id',data::jsonb->'id','status',data::jsonb->'status','rank',data::jsonb->'rank','source',data::jsonb->'source')::text AS data FROM bid_states WHERE id LIKE $1 AND data::jsonb->>'id'=ANY($2::text[])",[`rank:${job.device}:%`,job.ids]);order=openingOrder(rows,priorRanks.rows.map(r=>JSON.parse(r.data)));}
+   if(singlePass&&!resume){const priorRanks=await db.query("SELECT jsonb_build_object('id',data::jsonb->'id','status',data::jsonb->'status','rank',data::jsonb->'rank','source',data::jsonb->'source')::text AS data FROM bid_states WHERE id LIKE $1 AND data::jsonb->>'id'=ANY($2::text[])",[`rank:${job.device}:%`,job.ids]);order=coverageOrder(rows,priorRanks.rows.map(r=>JSON.parse(r.data)),carryIds);carryIds=[];}
    await update({unavailableCount:0,lastUnavailable:null,runDate,scheduleWaiting:false,nextStartAt:null,cycle,completed,total:rows.length,message:singlePass?`당일 ${cycle}회차 · 목표 밖 우선 증액`:resume?'중지 지점에서 이어서 처리':'미달 우선 조회 · 조회 직후 입찰',nextCycleAt:null});
    const ports={
-    singlePass,openingFastLane:true,openingNewPerRetry:3,order,queue:priorityQueue,resume:resume??undefined,checkpoint:async checkpoint=>{await db.query("UPDATE bid_states SET data=(data::jsonb || $1::jsonb)::text WHERE id=$3 AND data::jsonb->>'jobId'=$2 AND data::jsonb->>'state' IN ('running','stop_requested')",[JSON.stringify({checkpoint,resumeSignature:resumeSignature(state.rows,job)}),job.jobId,key]);},
+    singlePass,openingFastLane:true,openingNewPerRetry:6,order,queue:priorityQueue,resume:resume??undefined,checkpoint:async checkpoint=>{await db.query("UPDATE bid_states SET data=(data::jsonb || $1::jsonb)::text WHERE id=$3 AND data::jsonb->>'jobId'=$2 AND data::jsonb->>'state' IN ('running','stop_requested')",[JSON.stringify({checkpoint,resumeSignature:resumeSignature(state.rows,job)}),job.jobId,key]);},
     deferReflectionWait:true,now:()=>Date.now(),stopped,wait:async seconds=>{await heartbeat();await sleep(seconds*1000)},
     observe:async row=>{
      const change=await load(`bid-change:${row.id}`),policy=await load(`cost:${job.device}:${row.id}`);
