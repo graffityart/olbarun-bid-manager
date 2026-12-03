@@ -23,14 +23,14 @@ while(!stop){
   if(Number.isInteger(nextPoll))retryAfterMs=Math.max(1000,Math.min(60000,nextPoll));
   if(task){
    if(!/^[a-f0-9-]{36}$/.test(task.requestId)||typeof task.keyword!=='string'||task.keyword.length>100||typeof task.expectedHost!=='string'||!['PC','MOBILE'].includes(task.device)||task.expiresAt<=Date.now()||task.expiresAt>Date.now()+240000)throw Error('Invalid server task');
-   const {stdout}=await run(process.execPath,[runner,task.keyword,task.expectedHost,task.device],{timeout:180000,maxBuffer:2*1024*1024,windowsHide:true});
+   const {stdout}=await run(process.execPath,[runner,task.keyword,task.expectedHost,task.device],{env:{...process.env,OLBARUN_CAPTURE_MODE:'errors'},timeout:180000,maxBuffer:2*1024*1024,windowsHide:true});
    const summary=JSON.parse(stdout),result=JSON.parse(await readFile(summary.resultFile,'utf8'));
    if(result.keyword!==task.keyword||result.expectedHost!==task.expectedHost||result.device!==task.device||Date.now()>task.expiresAt)throw Error('Task identity or deadline changed');
    const observation=notebookObservation({...result,requestId:task.requestId});
    const receipt=await request(NOTEBOOK_ENDPOINT,JSON.stringify(observation));
    if(receipt.accepted!==true||receipt.bidChanged!==false)throw Error('Unexpected server receipt');
    completed=true;
-   console.log(JSON.stringify({at:new Date().toISOString(),device:task.device,status:result.status,rank:result.rank,source:result.source,stored:true}));
+   console.log(JSON.stringify({at:new Date().toISOString(),device:task.device,status:result.status,rank:result.rank,source:result.source,timings:result.timings??null,stored:true}));
   }
  }catch(error){console.log(JSON.stringify({at:new Date().toISOString(),state:'waiting',message:/^Server rejected collector request: \d{3}$/.test(error.message)?error.message:'Collector task failed; no bid changes'}));}
  if(process.argv.includes('--once'))break;

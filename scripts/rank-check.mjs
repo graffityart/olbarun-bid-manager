@@ -9,11 +9,14 @@ import { mobileMoreBatch,validRankList, matchRank, safeMoreUrl } from '../lib/ra
 
 const [keyword, rawHost, device = 'PC'] = process.argv.slice(2);
 const collectorEnvironment=process.argv.includes('--notebook')?'WINDOWS_NOTEBOOK':'VPS';
-const capture=process.argv.includes('--capture'),capturePaths=[],captureEvidence=[];
+const startedAt=Date.now();let captureMs=0;
+const capture=process.argv.includes('--capture'),captureSuccess=process.env.OLBARUN_CAPTURE_MODE!=='errors',capturePaths=[],captureEvidence=[];
 async function saveEvidence(page,path,stage){
+  const captureStarted=Date.now();
   await mkdir(dirname(path),{recursive:true});
   await page.screenshot({path,fullPage:true});
   const bytes=await readFile(path);
+  captureMs+=Date.now()-captureStarted;
   capturePaths.push(path);
   captureEvidence.push({stage,path,sha256:createHash('sha256').update(bytes).digest('hex'),bytes:bytes.length});
 }
@@ -50,7 +53,7 @@ try {
     error.cause = waitError;
     throw error;
   }
-  if(capture){const path=rankCapturePath(device,'main',process.env.OLBARUN_CAPTURE_DIR);await saveEvidence(page,path,'MAIN');}
+  if(capture&&captureSuccess){const path=rankCapturePath(device,'main',process.env.OLBARUN_CAPTURE_DIR);await saveEvidence(page,path,'MAIN');}
   const ads = await page.locator(selector).evaluateAll((links, isMobile) => links
     .filter(link => link.getClientRects().length > 0)
     .map(link => {
@@ -98,7 +101,7 @@ try {
         if ((!appended && moreResponse?.status() !== 200) || !safeMoreUrl(page.url(),keyword,device,appended?1:pageIndex)) throw Error('More page identity changed');
         const moreSelector = device === 'PC' ? '.ad_section.section > ol.lst_type > li.lst' : 'a.txt_link[onclick*="sct.title"]';
         await page.locator(moreSelector).first().waitFor({state:'visible',timeout:Math.min(5000,Math.max(1,deadline-Date.now()))});
-        if(capture){const path=rankCapturePath(device,`more-${pageIndex}`,process.env.OLBARUN_CAPTURE_DIR);await saveEvidence(page,path,'MORE');}
+        if(capture&&captureSuccess){const path=rankCapturePath(device,`more-${pageIndex}`,process.env.OLBARUN_CAPTURE_DIR);await saveEvidence(page,path,'MORE');}
         let batch = await page.locator(moreSelector).evaluateAll((items, mobile) => items.filter(el=>el.getClientRects().length).map(el=>{
           const link = mobile ? el : el.querySelector('a.favicon_wrap');
           const title = mobile ? el : el.querySelector('a.tit_wrap');
@@ -162,8 +165,9 @@ try {
       }
     } catch(error) { if(error.message==='Search HTTP 403')throw error; moreError=error.message; moreStatus='unknown'; result={status:'unknown',rank:null,adId:null}; source=null; }
   }
+  if(capture&&!captureSuccess&&result.status==='unknown'){try{await saveEvidence(page,rankCapturePath(device,'failure',process.env.OLBARUN_CAPTURE_DIR),'FAILURE');}catch{/* Evidence failure must not turn an unknown rank into a bid signal. */}}
   console.log(JSON.stringify(unverifiedRegionalObservation({keyword,expectedHost,device,collectorEnvironment,observedAt:new Date().toISOString(),...result,
-    capturePaths,captureEvidence,source,mainRank,moreRank,mainObservedCount:ads.length,moreObservedCount,morePages,moreStatus,moreError,
+    timings:{totalMs:Date.now()-startedAt,captureMs},capturePaths,captureEvidence,source,mainRank,moreRank,mainObservedCount:ads.length,moreObservedCount,morePages,moreStatus,moreError,
     observedCount:source==='MORE'||morePages>0?moreObservedCount:ads.length,ads:observedAds,
     mainAds:ads.map(({rank,adId,displayUrl,title})=>({rank,adId,displayUrl,title})),
     moreAds,
