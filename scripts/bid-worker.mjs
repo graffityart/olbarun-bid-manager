@@ -1,3 +1,4 @@
+import {notebookRankReadiness} from '../lib/rank-freshness.ts';
 import {reconcileCostBaseline} from '../lib/cost-baseline.ts';
 import {requestedNotebookObservation} from '../lib/notebook-transfer.ts';
 import {keywordAvailability} from '../lib/keyword-availability.ts';
@@ -123,6 +124,11 @@ async function execute(job,key){
       await save(`rank:${job.device}:${id}`,{...observation,availability:availabilityChecked?null:observation?.availability,optimization:{status:reason,goodBid:policy.goodBid??null,pending:policy.pending??null,cooldownUntil:policy.cooldownUntil,changedAt:policy.changedAt}});
       await update({message:r.keyword+' · '+reason});
      };
+     const expiredHold=async()=>{
+      await save(`rank:${job.device}:${id}`,{...observation,optimization:{...observation?.optimization,status:'순위 유효시간 초과 · 금액 유지 · 재조회 예약'}});
+      await update({message:r.keyword+' · 순위 유효시간 초과 · 금액 유지 · 다음 키워드 계속'});
+      return {changed:false,status:'unknown',bid:r.bid,retrySoon:true};
+     };
      if(!fresh.rank){if(previous)await display({...previous,stable:0},'순위 미확인 · 금액 유지');return {changed:false,status:'unknown',bid:r.bid};}
      stage='네이버 현재 금액 조회';
      const kw=await request(c,'GET',`/ncc/keywords/${encodeURIComponent(id)}`);
@@ -146,6 +152,7 @@ async function execute(job,key){
       if(baseline.state)await display(baseline.state,reason);else await update({message:r.keyword+' · '+reason});
       return {changed:false,status:baseline.blocked?'unknown':'monitoring',bid:actual,retrySoon:!baseline.blocked};
      }
+     if(notebookRankReadiness(observation,observation?.notebookRequest,Date.now())==='expired')return expiredHold();
      const decision=openingDecision(costDecision({bid:actual,min:r.min??70,max:r.max,target:r.target,rank:fresh.rank,source:observation?.source??null,device:job.device,group:groupKey(r),observedAt:fresh.observedAt,now:Date.now(),waitSeconds:job.waitSeconds,stableChecks:2,exactRank:!!job.lowestRank,reductionAmount:10},previous),actual,cycle);
      if(decision.action==='hold'||(job.strategy!=='cost'&&decision.action==='reduce')){await display(decision.state,job.strategy!=='cost'&&decision.action==='reduce'?'목표 이내 · 금액 유지':decision.reason);return {changed:false,status:'monitoring',bid:actual};}
      if(observation?.source==='MORE'){
@@ -153,8 +160,10 @@ async function execute(job,key){
       if(!Array.isArray(creatives)||!creatives.some(ad=>ad.nccAdId===observation.adId&&ad.nccAdgroupId===kw.nccAdgroupId))throw Error('Naver keyword/group identity changed');
      }
      stage='증감액 안전 검증';
-     if(!requestedNotebookObservation(observation,observation.notebookRequest,Date.now()))throw Error('Rank is not fresh or outside target');
-     assertCostBid(r,original,kw,group,actual,decision.next,observation,job.device,Date.now(),decision.action);
+     const validatedAt=Date.now();
+     if(notebookRankReadiness(observation,observation.notebookRequest,validatedAt)==='expired')return expiredHold();
+     if(!requestedNotebookObservation(observation,observation.notebookRequest,validatedAt))throw Error('Rank is not fresh or outside target');
+     assertCostBid(r,original,kw,group,actual,decision.next,observation,job.device,validatedAt,decision.action);
      const attempt={id:randomUUID(),jobId:job.jobId,keywordId:id,keyword:r.keyword,before:actual,after:decision.next,action:decision.action,state:'pending',time:new Date().toISOString()};
      if(await stopped())return {changed:false,stopped:true,status:'stopped',bid:actual};
      // Persist the expected amount before PUT. An ambiguous result stays blocked
@@ -164,6 +173,16 @@ async function execute(job,key){
      if(await stopped()){await save(key,previous??decision.state);await save('bid-attempt:'+attempt.id,{...attempt,state:'cancelled'});return {changed:false,stopped:true,status:'stopped',bid:actual};}
      stage='네이버 증감액 적용';
      if(await stopped()){await save(key,previous??decision.state);await save('bid-attempt:'+attempt.id,{...attempt,state:'cancelled'});return {changed:false,stopped:true,status:'stopped',bid:actual};}
+     // Database and stop checks can also consume the last seconds of freshness.
+     // No PUT has happened: cancel our intent and restore the exact prior policy.
+     const writeCheckedAt=Date.now();
+     if(notebookRankReadiness(observation,observation.notebookRequest,writeCheckedAt)==='expired'){
+      await save(key,previous??decision.state);
+      await save('bid-attempt:'+attempt.id,{...attempt,state:'cancelled',reason:'rank_expired_before_put'});
+      return expiredHold();
+     }
+     if(!requestedNotebookObservation(observation,observation.notebookRequest,writeCheckedAt))throw Error('Rank is not fresh or outside target');
+     assertCostBid(r,original,kw,group,actual,decision.next,observation,job.device,writeCheckedAt,decision.action);
      await request(c,'PUT','/ncc/keywords?fields=bidAmt',[{...kw,bidAmt:decision.next,useGroupBidAmt:false}]);
      const confirmed=await request(c,'GET',`/ncc/keywords/${encodeURIComponent(id)}`);
      if(confirmed.bidAmt!==decision.next||confirmed.useGroupBidAmt)throw Error('Settings changed');
@@ -185,7 +204,7 @@ async function execute(job,key){
     if(Date.now()-fresh.observedAt>60000)fresh=await ports.observe(row);
     return work(async()=>{
      if(await stopped())return {changed:false,stopped:true,status:'stopped',bid:row.bid};
-     if(Date.now()-fresh.observedAt>60000)return {changed:false,status:'unknown',bid:row.bid};
+     if(Date.now()-fresh.observedAt>60000)return {changed:false,status:'unknown',bid:row.bid,retrySoon:true};
      return manage(row,fresh);
     });
    };
