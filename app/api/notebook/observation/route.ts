@@ -16,7 +16,9 @@ export async function POST(req:Request){
   const requestRow=observation.requestId?await db.prepare('SELECT data FROM bid_states WHERE id=?').bind('notebook-request').first():null;
   const request=requestRow?JSON.parse(requestRow.data):null;
   if(observation.requestId&&!requestedNotebookObservation(observation,request))return Response.json({error:'Expired or mismatched notebook request'},{status:409});
-  const main=await db.prepare("SELECT data FROM bid_states WHERE id=?").bind('main').first();
+  // Transfer only matching candidate rows, not the full keyword catalogue.
+  // Keep the exact-one/domain checks below and the existing transaction lock.
+  const main=await db.prepare("SELECT jsonb_build_object('mode',data::jsonb->'mode','rows',COALESCE((SELECT jsonb_agg(e.value) FROM jsonb_array_elements(data::jsonb->'rows') e WHERE e.value->>'keyword'=? AND (?::text IS NULL OR e.value->>'id'=?)),'[]'::jsonb))::text AS data FROM bid_states WHERE id='main'").bind(observation.keyword,request?.keywordId??null,request?.keywordId??null).first();
   const state=main?JSON.parse(main.data):null;
   const matches=state?.mode==='live'&&Array.isArray(state.rows)?state.rows.filter((r:any)=>r.keyword===observation.keyword&&siteForRow(r)===observation.expectedHost&&(!request||r.id===request.keywordId)):[];
   if(matches.length!==1||typeof matches[0].id!=='string')return Response.json({error:'Keyword and advertising group must match exactly one saved row'},{status:409});

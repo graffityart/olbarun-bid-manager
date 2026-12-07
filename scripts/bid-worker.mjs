@@ -17,7 +17,7 @@ import {runPriorityRotation} from '../lib/priority-rotation.ts';
 import {BID_POLICY} from '../lib/adaptive-bid.ts';
 import {costDecision,costApplied} from '../lib/cost-policy.ts';
 import {resumeSignature} from '../lib/resume-job.ts';
-import {serialWork,searchDelay} from '../lib/shared-work.ts';
+import {rankPipelines,searchDelay} from '../lib/shared-work.ts';
 import {groupKey,assertGroupSelection} from '../lib/group-scope.ts';
 import {makeAutoJob} from '../lib/auto-job.ts';
 import {assertCostBid} from '../lib/auto-bid.ts';
@@ -30,7 +30,7 @@ process.on('SIGINT',()=>{shutdown=true});process.on('SIGTERM',()=>{shutdown=true
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const load=async id=>{const r=await db.query("SELECT (CASE WHEN id='auto' OR id LIKE 'auto-job:%' THEN (data::jsonb #- '{checkpoint,observations}') #- '{checkpoint,queue}' ELSE data::jsonb END)::text AS data FROM bid_states WHERE id=$1",[id]);return r.rows[0]?JSON.parse(r.rows[0].data):null};
 const save=(id,value)=>db.query('INSERT INTO bid_states(id,data) VALUES($1,$2) ON CONFLICT(id) DO UPDATE SET data=excluded.data',[id,JSON.stringify(value)]);
-const work=serialWork();let lastHeartbeat=0;
+const pipeline=rankPipelines();let lastHeartbeat=0;
 const loadControl=async id=>{const r=await db.query("SELECT jsonb_build_object('jobId',data::jsonb->'jobId','state',data::jsonb->'state') AS data FROM bid_states WHERE id=$1",[id]);return r.rows[0]?.data??null;};
 const loadManagedRow=async id=>{const r=await db.query("SELECT data::jsonb->>'mode' AS mode,e.value AS row FROM bid_states,jsonb_array_elements(data::jsonb->'rows') e WHERE bid_states.id='main' AND e.value->>'id'=$1",[id]);return r.rows[0]??null;};
 const heartbeat=async()=>{const now=Date.now();if(!shutdown&&now-lastHeartbeat<5000)return;lastHeartbeat=now;await save('auto-worker',{rankSource:'WINDOWS_NOTEBOOK',scheduleVersion:TRADING_SCHEDULE,policyVersion:BID_POLICY,priorityMode:true,resumeMode:true,multiGroup:true,lowestMode:true,strategy:'cost',state:shutdown?'stopping':'online',updatedAt:new Date().toISOString()});};
@@ -93,7 +93,7 @@ async function execute(job,key){
      }
      await heartbeat();const r=byId.get(row.id),host=siteForRow(r);let observation;
      const collector=await load('notebook-collector');
-     observation=collector&&Date.now()-Date.parse(collector.updatedAt)<45000?await work(async()=>{
+     observation=collector&&Date.now()-Date.parse(collector.updatedAt)<45000?await pipeline.search(async()=>{
       if(await stopped())return null;
       const requestedAt=Date.now(),request={requestId:randomUUID(),keywordId:r.id,keyword:r.keyword,expectedHost:host,device:job.device,requestedAt,expiresAt:requestedAt+180000,jobKey:key,jobId:job.jobId};
       await save('notebook-request',request);
@@ -202,7 +202,7 @@ async function execute(job,key){
     // Acquire a fresh observation before entering the write queue; do not hold
     // the queue while waiting for a keyword's reflection window.
     if(Date.now()-fresh.observedAt>60000)fresh=await ports.observe(row);
-    return work(async()=>{
+    return pipeline.write(async()=>{
      if(await stopped())return {changed:false,stopped:true,status:'stopped',bid:row.bid};
      if(Date.now()-fresh.observedAt>60000)return {changed:false,status:'unknown',bid:row.bid,retrySoon:true};
      return manage(row,fresh);

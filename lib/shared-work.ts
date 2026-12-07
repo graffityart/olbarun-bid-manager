@@ -7,3 +7,7 @@ export function serialWork(){
 }
 export function searchDelay(lastStarted:number,now:number,interval=15000):number{return Math.max(0,lastStarted+interval-now);}
 export function jobsOverlap(a:{ids:string[]},b:{ids:string[]}):boolean {const ids=new Set(a.ids);return b.ids.some(id=>ids.has(id));}
+
+// Different keywords may be searched while a prior keyword's bid is validated.
+// Search requests still share one slot; external writes remain globally serial.
+export function rankPipelines(){return {search:serialWork(),write:serialWork()};}

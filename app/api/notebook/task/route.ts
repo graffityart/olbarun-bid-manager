@@ -11,12 +11,13 @@ export async function POST(req:Request){
   const db=database(),now=Date.now();
   await db.prepare('INSERT INTO bid_states(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data').bind('notebook-collector',JSON.stringify({state:'online',updatedAt:new Date(now).toISOString()})).run();
   if(!tradingWindow(now).allowed)return Response.json({task:null,retryAfterMs:30000});
-  const row=await db.prepare('SELECT data FROM bid_states WHERE id=?').bind('notebook-request').first();
+  // One snapshot replaces three sequential network round trips; never return
+  // a task for a stopped/replaced job or an already stored observation.
+  const row=await db.prepare("SELECT r.data,j.data::jsonb->>'jobId' AS job_id,j.data::jsonb->>'state' AS job_state,o.data::jsonb->>'requestId' AS result_request_id FROM bid_states r LEFT JOIN bid_states j ON j.id=r.data::jsonb->>'jobKey' LEFT JOIN bid_states o ON o.id='notebook-rank:'||(r.data::jsonb->>'device')||':'||(r.data::jsonb->>'keywordId') WHERE r.id='notebook-request'").first();
   const task=row?JSON.parse(row.data):null;
   if(!task||task.expiresAt<now)return Response.json({task:null,retryAfterMs:15000});
-  if(task.jobKey){const jobRow=await db.prepare("SELECT jsonb_build_object('jobId',data::jsonb->'jobId','state',data::jsonb->'state')::text AS data FROM bid_states WHERE id=?").bind(task.jobKey).first();const job=jobRow?JSON.parse(jobRow.data):null;if(job?.jobId!==task.jobId||job.state!=='running')return Response.json({task:null,retryAfterMs:15000});}
-  const result=await db.prepare("SELECT jsonb_build_object('requestId',data::jsonb->'requestId')::text AS data FROM bid_states WHERE id=?").bind(`notebook-rank:${task.device}:${task.keywordId}`).first();
-  if(result&&JSON.parse(result.data).requestId===task.requestId)return Response.json({task:null,retryAfterMs:task.jobKey?2000:15000});
+  if(task.jobKey&&(row.job_id!==task.jobId||row.job_state!=='running'))return Response.json({task:null,retryAfterMs:15000});
+  if(row.result_request_id===task.requestId)return Response.json({task:null,retryAfterMs:task.jobKey?2000:15000});
   return Response.json({task:{requestId:task.requestId,keyword:task.keyword,expectedHost:task.expectedHost,device:task.device,expiresAt:task.expiresAt}},{headers:{'Cache-Control':'no-store'}});
  }catch{return Response.json({error:'Notebook task unavailable'},{status:503});}
 }
