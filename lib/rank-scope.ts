@@ -7,3 +7,6 @@ export function collectorConfigured(env:{NOTEBOOK_RANKS_ENABLED?:string}) {
 export function observationScope() {
  return {rankScope:RANK_SCOPE,region:{code:'KR',verified:false,verificationMethod:'none',reason:'Nationwide targeting; rank observed at the connected collector only'}};
 }
+export function collectorRankObservation<T extends object>(observation:T,_collectorEnvironment?:string) {
+ return {...observation,...observationScope()};
+}

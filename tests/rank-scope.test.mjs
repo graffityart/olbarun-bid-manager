@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {collectorConfigured,observationScope} from '../lib/rank-scope.ts';
+import {collectorConfigured,observationScope,collectorRankObservation} from '../lib/rank-scope.ts';
 import {notebookObservation} from '../lib/notebook-transfer.ts';
 
 test('nationwide collector requires explicit enablement without a Busan location gate',()=>{
@@ -15,4 +15,9 @@ test('observation identifies nationwide targeting without claiming geographic pr
  assert.equal(result.region.verificationMethod,'none');assert.deepEqual(result.region,observationScope().region);
  assert.throws(()=>notebookObservation({...input,observedAt:new Date(now-60001).toISOString()},now),/Stale/);
  assert.throws(()=>notebookObservation({...input,collectorEnvironment:'VPS'},now),/Invalid/);
+});
+
+test('raw captures use nationwide metadata and remain unverified',()=>{
+ const r=collectorRankObservation({keyword:'컴퓨터매입',rank:2,region:{code:'KR-26',verified:true}},'WINDOWS_NOTEBOOK');
+ assert.equal(r.rank,2);assert.equal(r.rankScope,'NATIONWIDE');assert.equal(r.region.code,'KR');assert.equal(r.region.verified,false);
 });

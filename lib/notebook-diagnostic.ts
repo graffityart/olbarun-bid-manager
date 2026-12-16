@@ -5,5 +5,5 @@ export function notebookDiagnostic(result: {observedAt?:string;status?:string;er
  const window=tradingWindow(time);
  const scheduleState=window.allowed?'BIDDING_HOURS':window.waitingForExposure?'EXPOSURE_DELAY':'OUTSIDE_HOURS';
  const collectionState=checkerExitCode!==0||result.error||result.status==='unknown'?'FAILED':result.status==='visible'?'VISIBLE':result.status==='not_in_observed_list'?'NOT_OBSERVED':'FAILED';
- return {observedAtKst:new Date(time+9*3600000).toISOString().replace('Z','+09:00'),timestampSource:Number.isFinite(observed)?'observation':'diagnostic',scheduleState,collectionState,bidAction:'HOLD',regionVerified:false,reason:collectionState==='FAILED'?'조회 실패 · 금액 유지':scheduleState!=='BIDDING_HOURS'?'자동입찰 운영시간 밖 · 미노출을 순위 이탈로 판단하지 않음':'지역 검증 미완료 · 조회 결과만 기록 · 금액 유지'};
+ return {observedAtKst:new Date(time+9*3600000).toISOString().replace('Z','+09:00'),timestampSource:Number.isFinite(observed)?'observation':'diagnostic',scheduleState,collectionState,bidAction:'HOLD',regionVerified:false,reason:collectionState==='FAILED'?'조회 실패 · 금액 유지':scheduleState!=='BIDDING_HOURS'?'자동입찰 운영시간 밖 · 미노출을 순위 이탈로 판단하지 않음':'전국 노출 수집기 · 진단 조회만 기록 · 금액 유지'};
 }

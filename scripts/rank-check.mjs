@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFile, mkdir } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { rankCapturePath } from '../lib/rank-capture.mjs';
-import { unverifiedRegionalObservation } from '../lib/regional-rank.ts';
+import { collectorRankObservation } from '../lib/rank-scope.ts';
 import { normalizeAdHost } from '../lib/ad-sites.ts';
 import { mobileMoreBatch,validRankList, matchRank, safeMoreUrl } from '../lib/rank-observation.ts';
 
@@ -166,7 +166,7 @@ try {
     } catch(error) { if(error.message==='Search HTTP 403')throw error; moreError=error.message; moreStatus='unknown'; result={status:'unknown',rank:null,adId:null}; source=null; }
   }
   if(capture&&!captureSuccess&&result.status==='unknown'){try{await saveEvidence(page,rankCapturePath(device,'failure',process.env.OLBARUN_CAPTURE_DIR),'FAILURE');}catch{/* Evidence failure must not turn an unknown rank into a bid signal. */}}
-  console.log(JSON.stringify(unverifiedRegionalObservation({keyword,expectedHost,device,collectorEnvironment,observedAt:new Date().toISOString(),...result,
+  console.log(JSON.stringify(collectorRankObservation({keyword,expectedHost,device,collectorEnvironment,observedAt:new Date().toISOString(),...result,
     timings:{totalMs:Date.now()-startedAt,captureMs},capturePaths,captureEvidence,source,mainRank,moreRank,mainObservedCount:ads.length,moreObservedCount,morePages,moreStatus,moreError,
     observedCount:source==='MORE'||morePages>0?moreObservedCount:ads.length,ads:observedAds,
     mainAds:ads.map(({rank,adId,displayUrl,title})=>({rank,adId,displayUrl,title})),
@@ -187,7 +187,7 @@ try {
         bodyPreview:(await diagnosticPage.locator('body').innerText({timeout:2000})).slice(0,500)};
     } catch(_) { /* Diagnostics must never override original error. */ }
   }
-  console.log(JSON.stringify(unverifiedRegionalObservation({ keyword, expectedHost, device,collectorEnvironment,observedAt:new Date().toISOString(), status: 'unknown', rank: null,
+  console.log(JSON.stringify(collectorRankObservation({ keyword, expectedHost, device,collectorEnvironment,observedAt:new Date().toISOString(), status: 'unknown', rank: null,
     error: error.message,capturePaths,captureEvidence,failureCaptureError,pageDiagnostics },collectorEnvironment), null, 2));
   process.exitCode = 1;
 } finally { await browser.close(); }
