@@ -1,3 +1,4 @@
+import {RANK_SCOPE,collectorConfigured} from '../lib/rank-scope.ts';
 import {notebookRankReadiness} from '../lib/rank-freshness.ts';
 import {reconcileCostBaseline} from '../lib/cost-baseline.ts';
 import {requestedNotebookObservation} from '../lib/notebook-transfer.ts';
@@ -33,7 +34,7 @@ const save=(id,value)=>db.query('INSERT INTO bid_states(id,data) VALUES($1,$2) O
 const pipeline=rankPipelines();let lastHeartbeat=0;
 const loadControl=async id=>{const r=await db.query("SELECT jsonb_build_object('jobId',data::jsonb->'jobId','state',data::jsonb->'state') AS data FROM bid_states WHERE id=$1",[id]);return r.rows[0]?.data??null;};
 const loadManagedRow=async id=>{const r=await db.query("SELECT data::jsonb->>'mode' AS mode,e.value AS row FROM bid_states,jsonb_array_elements(data::jsonb->'rows') e WHERE bid_states.id='main' AND e.value->>'id'=$1",[id]);return r.rows[0]??null;};
-const heartbeat=async()=>{const now=Date.now();if(!shutdown&&now-lastHeartbeat<5000)return;lastHeartbeat=now;await save('auto-worker',{rankSource:'WINDOWS_NOTEBOOK',scheduleVersion:TRADING_SCHEDULE,policyVersion:BID_POLICY,priorityMode:true,resumeMode:true,multiGroup:true,lowestMode:true,strategy:'cost',state:shutdown?'stopping':'online',updatedAt:new Date().toISOString()});};
+const heartbeat=async()=>{const now=Date.now();if(!shutdown&&now-lastHeartbeat<5000)return;lastHeartbeat=now;await save('auto-worker',{rankSource:'WINDOWS_NOTEBOOK',rankScope:RANK_SCOPE,scheduleVersion:TRADING_SCHEDULE,policyVersion:BID_POLICY,priorityMode:true,resumeMode:true,multiGroup:true,lowestMode:true,strategy:'cost',state:shutdown?'stopping':'online',updatedAt:new Date().toISOString()});};
 async function request(c,method,path,body){
  const ts=String(Date.now()), signature=createHmac('sha256',c.NAVER_SECRET_KEY).update(`${ts}.${method}.${path.split('?')[0]}`).digest('base64');
  const res=await fetch('https://api.searchad.naver.com'+path,{method,signal:AbortSignal.timeout(20000),headers:{'Content-Type':'application/json','X-Timestamp':ts,'X-API-KEY':c.NAVER_API_KEY,'X-Customer':c.NAVER_CUSTOMER_ID,'X-Signature':signature},...(body?{body:JSON.stringify(body)}:{})});
@@ -47,8 +48,8 @@ async function execute(job,key){
  const stopped=async()=>{const cancel=await cancelled();const time=tradingWindow(Date.now());return cancel||!time.allowed||time.dayKey!==runDate;};
  try{
   if(job.policyVersion!==BID_POLICY||job.scheduleVersion!==TRADING_SCHEDULE){await update({state:'failed',message:'입찰 규칙 업데이트 전 작업입니다. 처음부터 다시 실행하세요.'});return;}
-  if(process.env.NOTEBOOK_RANKS_ENABLED!=='1'||process.env.NOTEBOOK_LOCATION_CONFIRMED!=='KR-26'){
-   await update({state:'failed',stage:'노트북 연결',message:'부산 노트북 순위 연결 설정 필요 · 금액 유지',errorCode:'REGION_UNVERIFIED'});return;
+  if(!collectorConfigured(process.env)){
+   await update({state:'failed',stage:'노트북 연결',message:'전국 노출 순위 수집기 연결 설정 필요 · 금액 유지',errorCode:'COLLECTOR_UNCONFIGURED'});return;
   }
   await update({state:'running',message:'우선순위 조회 · 조회 직후 입찰'});
   const raw=await db.query("SELECT data FROM bid_states WHERE id='credentials'");
@@ -97,7 +98,7 @@ async function execute(job,key){
       if(await stopped())return null;
       const requestedAt=Date.now(),request={requestId:randomUUID(),keywordId:r.id,keyword:r.keyword,expectedHost:host,device:job.device,requestedAt,expiresAt:requestedAt+180000,jobKey:key,jobId:job.jobId};
       await save('notebook-request',request);
-      await update({message:r.keyword+' · 부산 노트북 순위 응답 대기'});
+      await update({message:r.keyword+' · 전국 노출 · 수집기 순위 응답 대기'});
       while(Date.now()<request.expiresAt){
        if(await stopped())return null;
        const o=await load(`notebook-rank:${job.device}:${r.id}`);

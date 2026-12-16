@@ -1,3 +1,4 @@
+import {observationScope} from './rank-scope.ts';
 import {createHmac,timingSafeEqual} from 'node:crypto';
 export const NOTEBOOK_TASK_ENDPOINT='/api/notebook/task';
 export const NOTEBOOK_ENDPOINT='/api/notebook/observation';
@@ -19,7 +20,7 @@ export function notebookObservation(input:any,now=Date.now()){
  if(input.status==='visible'&&!/^nad-[\w-]+$/.test(input.adId??''))throw Error('Missing ad identity');
  // Never accept caller-supplied regional verification or transfer screenshots/secrets.
  if(input.requestId!==undefined&&!/^[a-f0-9-]{36}$/.test(input.requestId))throw Error('Invalid request identity');
- return {requestId:input.requestId??null,keyword:input.keyword,expectedHost:input.expectedHost,device:input.device,status:input.status,rank:input.rank,source:input.status==='visible'?input.source:null,adId:input.status==='visible'?input.adId:null,observedAt:new Date(observed).toISOString(),collectorEnvironment:'WINDOWS_NOTEBOOK',mode:'read-only',region:{code:'KR-26',verified:false,verificationMethod:'none',reason:'Notebook observation requires regional review'},receivedAt:new Date(now).toISOString()};
+ return {requestId:input.requestId??null,keyword:input.keyword,expectedHost:input.expectedHost,device:input.device,status:input.status,rank:input.rank,source:input.status==='visible'?input.source:null,adId:input.status==='visible'?input.adId:null,observedAt:new Date(observed).toISOString(),collectorEnvironment:'WINDOWS_NOTEBOOK',mode:'read-only',...observationScope(),receivedAt:new Date(now).toISOString()};
 }
 
 export function requestedNotebookObservation(o:any,request:any,now=Date.now()){
