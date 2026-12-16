@@ -1,8 +1,5 @@
-// Explicit mappings for the user's two existing advertising groups.
-export const AD_SITES: Readonly<Record<string, string>> = Object.freeze({
-  '파워링크#1_광고그룹#1': 'lastwar.co.kr',
-  '고장난폐노트북_전국택배': 'macpro.kr',
-});
+// Each account must explicitly configure its own advertising domains.
+export const AD_SITES: Readonly<Record<string, string>> = Object.freeze({});
 
 export function siteForGroup(group: string): string | null {
   return AD_SITES[group] ?? null;

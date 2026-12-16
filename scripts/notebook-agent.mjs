@@ -4,6 +4,8 @@ import {promisify} from 'node:util';
 import {fileURLToPath} from 'node:url';
 import {readFile} from 'node:fs/promises';
 import {notebookSignature,notebookObservation,NOTEBOOK_ENDPOINT,NOTEBOOK_TASK_ENDPOINT} from '../lib/notebook-transfer.ts';
+const serverUrl=new URL(process.env.NOTEBOOK_SERVER_URL??'https://olbarun-bid-manager-2.vercel.app');
+if(serverUrl.protocol!=='https:'||serverUrl.username||serverUrl.password||serverUrl.pathname!=='/'||serverUrl.search||serverUrl.hash)throw Error('Invalid collector server URL');
 const secret=process.env.NOTEBOOK_COLLECTOR_SECRET;
 if(!secret||secret.length<32)throw Error('Collector configuration required');
 const run=promisify(execFile),runner=fileURLToPath(new URL('./notebook-rank-check.mjs',import.meta.url));
@@ -12,7 +14,7 @@ let stop=false;process.on('SIGTERM',()=>{stop=true});process.on('SIGINT',()=>{st
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 async function request(endpoint,body){
  const timestamp=String(Date.now());
- const response=await fetch('https://olbarun-bid-manager.vercel.app'+endpoint,{method:'POST',redirect:'error',signal:AbortSignal.timeout(15000),headers:{'Content-Type':'application/json','X-Notebook-Timestamp':timestamp,'X-Notebook-Signature':notebookSignature(body,timestamp,secret,endpoint)},body});
+ const response=await fetch(new URL(endpoint,serverUrl),{method:'POST',redirect:'error',signal:AbortSignal.timeout(15000),headers:{'Content-Type':'application/json','X-Notebook-Timestamp':timestamp,'X-Notebook-Signature':notebookSignature(body,timestamp,secret,endpoint)},body});
  if(!response.ok){const error=new Error('Server rejected collector request: '+response.status);error.httpStatus=response.status;throw error;}
  return response.json();
 }

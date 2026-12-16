@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import {siteForGroup, matchesAdSite} from '../lib/ad-sites.ts';
 
 test('advertising domains match exactly and unknown groups stay unconfigured', () => {
-  assert.equal(siteForGroup('파워링크#1_광고그룹#1'), 'lastwar.co.kr');
-  assert.equal(siteForGroup('고장난폐노트북_전국택배'), 'macpro.kr');
+  assert.equal(siteForGroup('파워링크#1_광고그룹#1'), null);
+  assert.equal(siteForGroup('고장난폐노트북_전국택배'), null);
   assert.equal(siteForGroup('새 광고그룹'), null);
   assert.equal(matchesAdSite('https://WWW.lastwar.co.kr/contact', 'lastwar.co.kr'), true);
   assert.equal(matchesAdSite('https://macpro.kr/buy', 'www.macpro.kr'), true);
