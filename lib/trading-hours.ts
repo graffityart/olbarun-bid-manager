@@ -1,14 +1,12 @@
 // The VPS may run in UTC. All business dates and boundaries are Korean time.
 const KST=9*60*60*1000,DAY=86400000;
 export const TRADING_SCHEDULE='kst-mon-sat-0530-2000-v1';
+// Keep the existing job protocol identifier so saved rotations can resume.
 export function tradingWindow(now:number){
  if(!Number.isFinite(now))throw Error('Invalid schedule time');
- const local=new Date(now+KST),weekday=local.getUTCDay(),minute=local.getUTCHours()*60+local.getUTCMinutes();
- const dayKey=local.toISOString().slice(0,10),midnight=Date.UTC(local.getUTCFullYear(),local.getUTCMonth(),local.getUTCDate())-KST;
- const allowed=weekday!==0&&minute>=330&&minute<1200;
- let nextStart=midnight+330*60000;
- if(weekday===0||now>=midnight+1200*60000){nextStart+=DAY;while(new Date(nextStart+KST).getUTCDay()===0)nextStart+=DAY;}
- return {dayKey,allowed,nextStart:allowed?now:nextStart,waitingForExposure:weekday!==0&&minute>=300&&minute<330,endsAt:midnight+1200*60000};
+ const local=new Date(now+KST),dayKey=local.toISOString().slice(0,10);
+ const midnight=Date.UTC(local.getUTCFullYear(),local.getUTCMonth(),local.getUTCDate())-KST;
+ return {dayKey,allowed:true,nextStart:now,waitingForExposure:false,endsAt:midnight+DAY};
 }
 export function openingOrder(rows:{id:string;target:number}[],ranks:any[]):string[]{
  const byId=new Map(ranks.map(r=>[r.id,r]));
